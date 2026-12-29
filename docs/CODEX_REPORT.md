@@ -2,6 +2,80 @@
 
 按任务倒序维护。每条记录保留当时的代码基线、验证范围和未完成项。协作规则见 [AGENTS.md](../AGENTS.md)。本地工作区的变更只有推送到对应分支后才可由 GitHub 读取。
 
+## 2026-12-30 · FIX-001 与 EVAL-001A 本地提交复核
+
+1. **目标**　确认两项既定功能的交付完整性。master 起始 47e0eaf，已有 9 个修改、4 个新增，暂存区为空。用户授权本地提交，未授权推送。
+2. **方案**　按功能拆分提交，分别附测试与报告。FIX-001 已提交为 98e158a，本条随 EVAL-001A 提交。下方“未提交”均为当时状态。
+3. **文件**　两组清单见下方原记录。本次复核仅追加 `docs/CODEX_REPORT.md`，无额外新增或删除。
+4. **业务逻辑**　未再修改，复核快照、模型绑定和评测输出。
+5. **命令**　根目录执行 `.venv\Scripts\python.exe -m pytest -q tests --disable-warnings --tb=short`、`git diff --check`、`git diff --cached --check`、`git status --short --branch`。用 Python 对下方既有运行目录重做哈希核对、audit_pairs 和历史预测比对，未重新编码或生成回答。
+6. **结果**　本次 76 passed，2 warnings，8.69 秒。20 对共 40 条通过重建核验，四类已检出违规均为零，排名、动作、支持和路径各 40/40 一致。
+7. **问题处理**　未发现阻塞项。共享报告按条目暂存，保留历史记录和本地实验文件。
+8. **限制**　未验证真实回答和上游跨文件事务，详见下文。
+9. **影响**　无额外模块变动。原始实验材料继续仅在本地可见。
+10. **建议**　待授权后再同步 GitHub，供独立审查。
+
+## 2026-12-30 · EVAL-001A 离线配对证据预览
+
+**交付状态**　本地已实现，已完成合成回归及本地 BGE 开发题实测。分支 `master`，起止 HEAD `47e0eaf44a9340920984fdaa8339d196d0ec5f72`。起始已有下条所列 FIX-001 七个文件，暂存区为空。未提交、未推送。逐题文件受忽略规则保护。
+
+### 1. 需求和目标
+
+用原有 20 题产生可追溯的 P1、H3 待输入材料，核对可见性、版本、来源和预算。独立修正 Q1 时间边界。保留原数据、历史实验、模型参数与检索策略。
+
+### 2. 技术方案及原因
+
+从 family_eval 的标签校验分支进入 run_preview。只把题号、本集、进度、问题和固定上文交给 retrieval → predict → Comparison.run。同一次计算取两组排名并保留命中语段，避免重复预测造成差异。按播放时间轴重新取行，复用意图和剧情提示规则。受控渲染不接入线上会话、画像、长期记忆或生成器。另存同字段输入以便区分材料变化与增强信息。
+
+### 3. 文件变化
+
+- 新增 `src/eval/family/pair_preview.py`（校验、渲染、审计与导出）、`tests/test_pair_preview.py`（合成回归）。
+- 修改 `scripts/family_eval.py`（入口、互斥和清单）、`src/eval/family/compare.py`（附加 P1/H3 segment_ids 溯源）、`src/eval/family/answers.py`（Q1 时间分版）、[评测指南](family-eval.md)与 `docs/CODEX_REPORT.md`（在既有 FIX 记录前追加）。无删除。
+- 新增本地目录 `experiments/family/runs/20261230_004852_939500_pair_preview/`，含 manifest.json、pair_predictions.json、pair_preview.json、pairs.csv、pair_checks.json。未改写旧结果。
+
+### 4. 核心业务逻辑
+
+每组核验前五，取至多三条。进行中按本集事件、动作、语段精确回填已播白名单，禁止补父事件摘要。已结束事件的支持动作要验证归属和时间，剧情边两端须可见且入选才显示。因果题按时间呈现。统一回答指令，证据限 1500 字符，空缺不补。重建预览并扰动参考字段检查隔离。Q1 采用 visible-window-v2，独立检查语音结束和画面可用时刻。Q0–Q3 接口和含义保留。
+
+### 5. 实际执行的测试命令
+
+仓库根目录，PowerShell，使用项目虚拟环境。先在旧 Q1 上运行 test_late_frame 复现，再运行专项、标签检查、离线预览和全量回归。
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q tests/test_pair_preview.py --disable-warnings --tb=short
+.venv\Scripts\python.exe -m scripts.family_eval check --labels docs/experiments/assistant_demo.json
+$env:HF_HUB_OFFLINE="1";$env:TRANSFORMERS_OFFLINE="1";.venv\Scripts\python.exe -m scripts.family_eval run --labels docs/experiments/assistant_demo.json --pair-preview
+.venv\Scripts\python.exe -m pytest -q tests --disable-warnings --tb=short
+git diff --check
+git status --short --branch
+```
+
+另用虚拟环境 Python 只读核对真实窗口、文件哈希、落盘预测重建、历史排名和动作路径。未运行付费生成、线上对话或建库。
+
+### 6. 测试结果及关键输出
+
+- 新专项 18 passed，2 warnings，0.90s。最终全量 76 passed，2 warnings，7.91s，无失败或跳过。覆盖未来标题、摘要、人物标记和最终文本，错动作、错语段、非法剧情边、切集、回退、0 秒、集尾、异常时刻、预算、缺权重和命令互斥。差异检查无空白错误，Git 提示 LF/CRLF 转换。
+- 标签检查问答 20、语音 0、事件 0。第一季第 01 集和第二季第 001 集各 10 题，助手开发题，可答 18、不可答 2。数据包 a659f88a9e752604，本地 BAAI/bge-small-zh-v1.5，快照 7999e1d3359715c523056ef9478215996d62a620，清单计时 18.504 秒。已重核输入、标签和清单中 20 个源码与测试文件的哈希。加载时出现 position_ids UNEXPECTED 和 pkg_resources 警告，运行完成。
+- 重读落盘文件通过 audit_pairs。20 对、40 条，无重复或缺失，未来、错误动作、跨集、参考字段已检出数各 0。与本地 `experiments/family/runs/20261229_080034_890693_demo/predictions.json` 按题号、方法核对，排名、进行中动作、支持动作、剧情路径四项各 40/40 相同。
+- 各取 57 条（已结束 53、进行中 4）。第一季 Q01 各 2 条、Q10 各 1 条，其余各 3 条。无空组或截断。P1 共 7890 字符，H3 共 10589 字符，含 42 条动作支持与 10 条剧情提示。按 20 对计，前五顺序不同 15，前三顺序不同 14，前三集合不同 8，同字段输入不同 13，最终输入不同 20。
+- 第一季 Q04（560 秒）前三事件尾号从 014/015/012 变为 014/017/015，H3 引入母亲要求喝水的事件。Q05（316 秒）均为 004/005/003，均按 003/004/005 呈现，H3 多出支持语音和剧情提示。第二季 Q10（180 秒）两组最终用户文本均未出现“助听器”，此项仅为词面抽查。
+
+### 7. 遇到的问题和解决方式
+
+合成边界在旧 Q1 实际失败 1 项，389.814 秒时已混入晚到画面。改为每窗按时间版本取最新可见文本。第二季第 001 集实际数据复核，389.8 秒两者均不可见，389.814、389.874（锚点）、390.373 秒仅可见目标语音，到 390.374 秒才加入目标画面。历史 Q1 不回写。
+
+### 8. 尚未解决的问题
+
+整集建库可能让后文间接影响已结束事件摘要或关系，结构审计无法排除此类语义影响。开发题不独立，预算按字符，未做 token 配平。未生成真实回答，M10、M11、M13 均未评测。
+
+### 9. 可能受到影响的其他模块
+
+旧预测消费者会看到新增的 segment_ids 字段。后续 Q1 需按渲染版本区分，旧结果不宜直接合并。无线上检索、人设或前端改动。
+
+### 10. 下一阶段建议
+
+交回审查，优先逐题核对不可答题、进行中动作、同字段与增强输入。当前仅能说明输入差异，不能据此判定回答优劣或单独组件贡献。
+
 ## 2026-12-30 · FIX-001 独立收尾复验
 
 **状态**　在 EVAL 编辑前完成。master，HEAD 47e0eaf，原有 5 个已跟踪修改、2 个未跟踪文件，无暂存。保留原状，未提交推送。

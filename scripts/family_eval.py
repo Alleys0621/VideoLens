@@ -35,11 +35,15 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--temporal", action="store_true", help="按同一事件对比刚才追问与集末回溯")
     group.add_argument("--causal", action="store_true", help="四集多事件因果证据链开发题")
+    group.add_argument("--pair-preview", action="store_true", help="本地 BGE 生成 P1 与 H3 配对输入，不生成回答")
     parser.add_argument("--bm25-only", action="store_true", help="不依赖本地 BGE 模型，只跑 BM25")
     parser.add_argument("--model", default=MODEL, help="本机已有 BGE 权重名或快照目录")
     parser.add_argument("--generate", action="store_true", help="仅限人工题。显式调用项目云端文本模型，产生费用")
     parser.add_argument("--grades", type=Path, help="填完的盲评 CSV，与运行目录中的 answer_key.json 配套")
     args = parser.parse_args()
+    if args.pair_preview and (args.cmd != "run" or not args.labels or args.generate
+                              or args.bm25_only or not args.model.strip()):
+        parser.error("--pair-preview 仅支持 run --labels，不能与 --generate 或 --bm25-only 同用")
     if (args.temporal or args.causal) and (args.cmd != "run" or args.labels or args.bm25_only):
         parser.error("--temporal 和 --causal 仅支持带向量的独立 run")
     if args.cmd == "score":
@@ -82,6 +86,8 @@ def main():
     suffix = "_temporal" if args.temporal else ("_demo" if example else ("_manual" if args.labels else "_probe"))
     if args.causal:
         suffix = "_causal"
+    if args.pair_preview:
+        suffix = "_pair_preview"
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + suffix
     folder = WORK / "runs" / run_id
     folder.mkdir(parents=True)
@@ -90,6 +96,17 @@ def main():
                     inputs={key: ep.files for key, ep in eps.items()}, generated=args.generate,
                     libraries={k: version(k) for k in (["numpy", "jieba"] +
                                (["torch", "transformers"] if model and questions else []))}, **provenance())
+    if args.pair_preview:
+        from src.eval.family.pair_preview import run_preview
+        extra = ["src/agent/episode_snapshot.py", "tests/test_pair_preview.py",
+                 "tests/test_family_eval.py", "tests/test_retrieval_cache.py"]
+        manifest["source_sha256"].update({f: digest(ROOT / f) for f in extra if (ROOT / f).is_file()})
+        manifest["command"] = ["python", "-m", "scripts.family_eval", *sys.argv[1:]]
+        print(f"受控离线预览目录 {folder}", flush=True)
+        run_preview(folder, eps, questions, manifest)
+        manifest["offline_seconds"] = round(perf_counter() - start, 3)
+        save(folder / "manifest.json", manifest)
+        return
     legacy = []
     if LEGACY.exists() and S2 in eps:
         manifest["legacy_sha256"] = digest(LEGACY)

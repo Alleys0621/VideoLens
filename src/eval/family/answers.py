@@ -1,5 +1,6 @@
 """人工题的可选回答对照与盲评，只有显式 --generate 才调用云端。"""
 import csv
+import math
 from collections import defaultdict
 from random import Random
 from statistics import mean
@@ -7,33 +8,57 @@ from time import perf_counter
 import numpy as np
 
 from src.agent.retriever import rank_events
+from src.agent.playback import action_span
 from .corpus import csv_out, read, save
 from .retrieval import DEPTH, PREFIX, encode
 
 SYSTEM = ("你是正在陪观众看剧的助手。只根据给定可见材料和对话回答问题，"
           "标明支持回答的原片秒数。区分事实和推断。缺少必要证据请明确说明，不剧透。")
 BUDGET = 1500  # 试跑按字符截断，正式实验需接入实际生成器的 tokenizer。
+Q1_VERSION = "visible-window-v2"
 
 
 def windows(ep):
     """以 30 秒为单位构造平铺对白和画面，不使用整集摘要。"""
-    captions = {a["evidence"]["segment_id"]: a["evidence"].get("caption", "")
-                for a in ep.actions.values()}
+    captions = {}
+    for action in ep.actions.values():
+        ev = action["evidence"]
+        scene = ep.frames.get(ev.get("scene_id"))
+        if not scene or not ev.get("caption"):
+            continue
+        try:
+            _, end = action_span(action, ep.segs, ep.frames)
+            anchor = scene.get("anchor_timestamp", end)
+            if math.isfinite(anchor) and anchor >= 0:
+                captions[ev["segment_id"]] = max(end, anchor), ev["caption"]
+        except (KeyError, TypeError, ValueError):
+            continue
     buckets = defaultdict(list)
     for sid, s in ep.segs.items():
-        buckets[int(s["begin_time"] // 30)].append(s)
+        if 0 <= s["begin_time"] < s["end_time"] and math.isfinite(s["end_time"]):
+            buckets[int(s["begin_time"] // 30)].append(s)
     result = []
     for i, parts in sorted(buckets.items()):
-        a, b = min(x["begin_time"] for x in parts), max(x["end_time"] for x in parts)
-        text = " ".join(f"{x['speaker_pred']} {x['emotion']} {x['text']} {captions.get(x['segment_id'], '')}"
-                        for x in parts)
-        result.append((f"w{i}", a, b, text))
+        # 同窗可能先有已播语音，之后才有可见画面。每个时刻仅检索最新可见版本。
+        cuts = {s["end_time"] for s in parts}
+        cuts.update(captions[s["segment_id"]][0] for s in parts if s["segment_id"] in captions)
+        for cut in sorted(cuts):
+            ready = [s for s in parts if s["end_time"] <= cut]
+            lines = []
+            for s in ready:
+                at, caption = captions.get(s["segment_id"], (math.inf, ""))
+                lines.append(f"{s['speaker_pred']} {s['emotion']} {s['text']} {caption if at <= cut else ''}")
+            result.append((f"w{i}", min(s["begin_time"] for s in ready), cut, " ".join(lines)))
     return result
+
+
+def _visible_windows(chunks, t):
+    return list({w[0]: w for w in chunks if w[2] <= t}.values())
 
 
 def contexts(ep, pred, chunks, vectors):
     t = pred["time_s"]
-    visible = [w for w in chunks if w[2] <= t]
+    visible = _visible_windows(chunks, t)
     events = [dict(title=text, evidence=[dict(scene_ids=[k])]) for k, _, _, text in visible]
     scenes = [dict(scene_id=k, start_time=a, end_time=b) for k, a, b, _ in visible]
     query = pred["question"]
@@ -60,7 +85,8 @@ def generate(folder, episodes, questions, predictions, model):
     from src.core.llm.qwen_text import QwenTextClient
 
     chunks = {vid: windows(episodes[vid]) for vid in {p["video_id"] for p in predictions}}
-    vectors, _ = encode([w[3] for rows in chunks.values() for w in rows] +
+    vectors, _ = encode([w[3] for p in predictions
+                         for w in _visible_windows(chunks[p["video_id"]], p["time_s"])] +
                         [PREFIX + p["question"] for p in predictions], model)
     prompts = []
     for pred in predictions:
@@ -86,6 +112,7 @@ def generate(folder, episodes, questions, predictions, model):
         save(folder / "answers.json", rows)
         save(folder / "cost.json", get_cost_tracker().report_dict())
     save(folder / "generation.json", dict(model=client.model, system=SYSTEM, limit_chars=BUDGET,
+                                          q1_version=Q1_VERSION,
                                           max_tokens=320, temperature=0))
     blind(folder, questions, rows, rng)
 

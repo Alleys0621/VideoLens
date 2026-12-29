@@ -48,11 +48,15 @@ class Comparison:
         mix = intent_mix(current_question, policy)
         facts = history.plot_facts(query) if mix.plot else None
         partial, supports, paths, parts = {}, {}, {}, {}
+        segments = {}
 
         def record(name, hits):
             rows = {r.data["event_id"]: r for r, _ in hits}
             result[name] = list(rows)
             partial[name] = {k: r.data["action_id"] for k, r in rows.items() if r.segment is not None}
+            if name in ("P1", "H3"):
+                segments[name] = {k: (r.data if r.segment is not None else r.data["support"])["segment_id"]
+                                  for k, r in rows.items() if r.segment is not None or "support" in r.data}
             if name.startswith("H"):
                 supports[name] = {k: r.data["support"]["action_id"] for k, r in rows.items()
                                   if "support" in r.data}
@@ -74,7 +78,7 @@ class Comparison:
         old = rank_events(query, self.timeline.events, ep.scenes, t, vector, self.event_vec,
                           depth=5, index=self.full, legacy_zeros=True)["R3"]
         return dict(ranks=result, actions=partial, intent=policy.intent, weight=policy.weight,
-                    supports=supports, paths=paths, parts=parts,
+                    supports=supports, paths=paths, parts=parts, segment_ids=segments,
                     mix=dict(intent=mix.intent, event=mix.event, action=mix.action, plot=mix.plot),
                     old_full_top5=[self.timeline.events[i]["event_id"] for i, _ in old])
 

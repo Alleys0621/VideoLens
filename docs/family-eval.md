@@ -154,6 +154,39 @@ Plot 使用本集 arc_updates 原始下标定位，过滤外集及未完成事�
 
 predictions.json 中 actions 表示进行中动作，supports 表示已完成事件选中的历史动作，parts 保存各分项加分，paths 保存来源事件、arc_updates 下标、方向和位置间距。在线回答按排名选出三项，因果题再按证据时间排序送入提示词。无手工确认的回答质量请勿写成问答准确率。
 
+### EVAL-001A 本地配对预览
+
+在项目根目录激活虚拟环境。以下命令读取[助手开发题](experiments/assistant_demo.json)和已有知识库，只产生待输入材料。开发题不能替代独立人工测试集。
+
+```powershell
+$env:HF_HUB_OFFLINE="1"
+$env:TRANSFORMERS_OFFLINE="1"
+python -m scripts.family_eval check --labels docs/experiments/assistant_demo.json
+python -m scripts.family_eval run --labels docs/experiments/assistant_demo.json --pair-preview
+```
+
+需要本地 BGE 权重，可用 `--model` 指向完整快照目录。缺失时检查本机缓存和依赖。禁止与 `--generate`、`--bm25-only`、`--temporal`、`--causal` 混用。预览不调用回答服务，不使用画像、长期记忆、联网或前题回答。它与线上陪看对话分开。
+
+1. 标签校验后仅传入题号、剧集、发问秒数、固定上文与问题。使用同次预测的 P1、H3 前五名。时刻须在闭区间 [0, 集尾] 内，缺失、非有限或越界时按题号报错。
+2. 按本集时间轴复核候选。已结束事件可用标题与摘要。进行中事件用命中的事件、动作和语段三者匹配已播行，只给通用标题与可见语音。取前三，不足时保留原数量。因果类按时间呈现，其余按排名呈现。H3 可追加已结束事件的支持语音，剧情提示仅在两端均已结束且均入选时显示。
+3. 两组使用同一系统指令。证据上限 1500 个 Python 字符，预留换行后按实际条数均分，每条超额截尾，不跨条借用。问题和指令另计。字符上限相同不能保证 token 数或输入长度相同。
+
+每次生成独立的 `experiments/family/runs/*_pair_preview/`。逐题材料留在本地。按以下顺序审查。
+
+| 文件 | 读法 |
+|---|---|
+| manifest.json | 核对命令、HEAD、代码和数据哈希、模型版本及预算。未提交工作区需要同时核对源码哈希。 |
+| pair_checks.json | 查看总数、可答性汇总、违规计数及各组材料量。differences 下的 same_* 统计 CSV 对应列为 False 的题数。 |
+| pairs.csv | 按题号比较前五、前三顺序、前三集合、基础输入、最终输入和证据字符数。 |
+| pair_predictions.json | 追溯排名、动作、语段、支持和剧情路径。 |
+| pair_preview.json | top5 为检索序，presented 为实际呈现序，rank 为原名次，span 为秒数区间。base_messages 仅用同字段材料，messages 包含增强内容。结合 support、plot_link、base_truncated 和 truncated 检查最终可见文本。 |
+
+同字段对照仍可能包含不同的进行中动作。最终输入同时体现排序和证据组织，不能据此归因单项算法或判定回答质量。时间轴校验和参考字段隔离无法排除整集建库时后文对已结束事件摘要或关联的影响。验收记录见[执行报告](CODEX_REPORT.md)。
+
+### Q1 时间可见性版本
+
+自 `visible-window-v2` 起，按语段起点分配 30 秒窗口，语音到结束时才可见，画面还要等到对应动作、场景结束且到达画面锚点。按提问时刻选每窗最新可见版本，回退时重新选择。旧结果保持原样。历史无版本号的 Q1 与新版应分开统计。版本记录在新生成的 generation.json 和预览 manifest.json，预览本身不执行 Q0–Q3 生成。
+
 ### 可选云端问答和盲评
 
 仅当准备好发送问题、历史和候选片段到项目配置的模型服务并承担调用费用时开启。每题四次生成，20 题约 80 次请求，失败重试另计。默认本地实验不触发此步骤。
