@@ -90,6 +90,42 @@ def _checked_hits(ep, view, pred, method):
     return hits
 
 
+def components(ep, item, row):
+    title = row.data["title"] if row.segment is None else "已播动作"
+    parts = {"base": f"[{item['event_id']} {row.span[0]}–{row.span[1]}s] {title}\n{row.data['summary']}"}
+    if "support" in item:
+        support = item["support"]
+        seg = ep.segs[support["segment_id"]]
+        a, b = support["span"]
+        parts["support"] = f"语音识别 [{a}–{b}s] {seg.get('speaker_pred') or '未知'}：{seg['text'].strip()}"
+    if "plot_link" in item:
+        parts["plot_link"] = evidence_text({"plot_link": item["plot_link"]}).strip()
+    return parts
+
+
+def trace(parts, visible):
+    """按每条证据内的字符区间追溯，不用词面猜测增强材料是否可见。"""
+    if not "\n".join(parts.values()).startswith(visible):
+        raise ValueError("文本与证据来源不符")
+    result, start = {}, 0
+    for name, value in parts.items():
+        n = min(len(value), max(0, len(visible) - start))
+        status = "dropped" if not n else "rendered" if n == len(value) else "partial"
+        result[name] = dict(status=status, chars=n, total=len(value),
+                            interval=[start, start+n] if n else None)
+        start += len(value) + 1
+    return result
+
+
+def visibility(traces):
+    result = {}
+    for kind in ("base", "support", "plot_link"):
+        counts = Counter(t[kind]["status"] for t in traces if kind in t)
+        result[kind] = dict(selected=sum(counts.values()), rendered=counts["rendered"],
+                            partial=counts["partial"], dropped=counts["dropped"])
+    return result
+
+
 def _render(ep, hits, causal):
     selected = hits[:LIMIT]
     if causal:
@@ -98,18 +134,8 @@ def _render(ep, hits, causal):
     quota = (BUDGET - len(selected) + 1) // max(1, len(selected))
     items = []
     for item, row in selected:
-        data = row.data
-        title = data["title"] if row.segment is None else "已播动作"
-        base = f"[{item['event_id']} {row.span[0]}–{row.span[1]}s] {title}\n{data['summary']}"
-        extras = []
-        if "support" in item:
-            support = item["support"]
-            seg = ep.segs[support["segment_id"]]
-            a, b = support["span"]
-            extras.append(f"语音识别 [{a}–{b}s] {seg.get('speaker_pred') or '未知'}：{seg['text'].strip()}")
-        if "plot_link" in item:
-            extras.append(evidence_text({"plot_link": item["plot_link"]}).strip())
-        text = "\n".join([base, *extras])
+        parts = components(ep, item, row)
+        base, text = parts["base"], "\n".join(parts.values())
         items.append(dict(**item, base=base[:quota], text=text[:quota],
                           truncated=len(text) > quota, base_truncated=len(base) > quota))
     return items
@@ -197,10 +223,19 @@ def audit_pairs(episodes, questions, predictions, version, previews):
                                 p1_chars=left["evidence_chars"], h3_chars=right["evidence_chars"]))
     if any(violations.values()):
         raise ValueError(f"配对预览检查失败 {dict(violations)}")
-    counts = {}
+    counts, visible = {}, {}
     for method in METHODS:
         group = [r for r in previews if r["method"] == method]
         items = [i for r in group for i in r["presented"]]
+        traces = []
+        for r in group:
+            ep = episodes[r["video_id"]]
+            _, closed, active = _visible(ep, r["time_s"])
+            for i in r["presented"]:
+                row = (closed[i["event_id"]] if i["kind"] == "event" else
+                       active[i["event_id"], i["action_id"], i["segment_id"]])
+                traces.append(trace(components(ep, i, row), i["text"]))
+        visible[method] = visibility(traces)
         counts[method] = dict(records=len(group), selected=len(items),
                               active=sum(i["kind"] == "action" for i in items),
                               supports=sum("support" in i for i in items),
@@ -208,7 +243,7 @@ def audit_pairs(episodes, questions, predictions, version, previews):
                               truncated=sum(r["truncated"] for r in group),
                               empty=sum(not r["presented"] for r in group),
                               chars=sum(r["evidence_chars"] for r in group))
-    return comparisons, dict(pairs=len(comparisons), total=len(previews), methods=counts,
+    return comparisons, dict(pairs=len(comparisons), total=len(previews), methods=counts, visibility=visible,
                              differences={k: sum(not r[k] for r in comparisons)
                                           for k in comparisons[0] if k.startswith("same_")},
                              violations={k: violations[k] for k in

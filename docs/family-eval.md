@@ -183,6 +183,20 @@ python -m scripts.family_eval run --labels docs/experiments/assistant_demo.json 
 
 同字段对照仍可能包含不同的进行中动作。最终输入同时体现排序和证据组织，不能据此归因单项算法或判定回答质量。时间轴校验和参考字段隔离无法排除整集建库时后文对已结束事件摘要或关联的影响。验收记录见[执行报告](CODEX_REPORT.md)。
 
+### EVAL-001B 重放冻结预测
+
+在已激活虚拟环境的项目根目录执行。历史目录为必需参数，缺失时停止，不自动重建、不加载 BGE、不运行生成器。
+
+```powershell
+python -m src.eval.family.ablation --source experiments/family/runs/20261230_004852_939500_pair_preview --labels docs/experiments/assistant_demo.json
+```
+
+输出位于新的 `experiments/family/runs/*_ablation/`。先读 manifest.json（historical 为旧清单，顶层为本次代码，source_files 与 output_sha256 为运行文件摘要）和 audit.json。旧 methods 中 supports 和 links 仍计已选择数量。新 visibility 把 selected 分为 rendered、partial 和 dropped。只有 rendered 算完整可见。每个 index 中 details.trace 的 interval 是本条正文内部左闭右开的字符范围，line 是保留单元序号，非全局换行号。
+
+- comparison.csv 每题三行，区分 Top5、Top3、事件集合和实际呈现序。lengths.csv 为六种条件下的逐题差值，summary.json 使用线性插值百分位数。
+- natural、300、500、800、1500、matched 各有一份 *.index.json 与 *.payloads.json。仅 payload_id 对应值可供生成器消费。索引、题签和分组绝不并入消息。review.csv 供人工核对隐含剧透。
+- [实验协议与字段风险审计](evaluation/eval_001b.md)说明消融解释范围、字符预算、人工核验、独立盲评 v2 和冻结变量。原 Q0–Q3 的 --generate 不能用于该消融。执行结果见[开发报告](CODEX_REPORT.md)。
+
 ### Q1 时间可见性版本
 
 自 `visible-window-v2` 起，按语段起点分配 30 秒窗口，语音到结束时才可见，画面还要等到对应动作、场景结束且到达画面锚点。按提问时刻选每窗最新可见版本，回退时重新选择。旧结果保持原样。历史无版本号的 Q1 与新版应分开统计。版本记录在新生成的 generation.json 和预览 manifest.json，预览本身不执行 Q0–Q3 生成。
