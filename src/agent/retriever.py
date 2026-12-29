@@ -8,15 +8,37 @@ RRF 融合 BM25 + 向量双路 rank, 兼顾关键词精确匹配 + 语义匹配.
 from __future__ import annotations
 
 import functools
+import json
 import math
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from zipfile import BadZipFile
+from zlib import error as ZlibError
+
 import numpy as np
 
+from src.agent.episode_snapshot import read_episode
 from src.core.config import get_config
-from src.core.helpers.json_utils import load_json
 from src.core.logging import get_logger
 
-logger = get_logger()
+logger = get_logger(__name__)
+_MODEL = ContextVar("retrieval_model", default=None)
+_FORMAT = 2
+
+
+@contextmanager
+def embedding_session():
+    """同一请求的文档编码和查询编码固定使用同一模型。"""
+    model = _MODEL.get() or get_config().model_embedding
+    token = _MODEL.set(model)
+    try:
+        yield model
+    finally:
+        _MODEL.reset(token)
 
 
 # ============================================================
@@ -34,7 +56,7 @@ def _embed_texts(texts: list[str]) -> np.ndarray:
 
     cfg = get_config()
     dashscope.api_key = cfg.dashscope_api_key
-    embed_model = cfg.model_embedding
+    embed_model = _MODEL.get() or cfg.model_embedding
 
     all_emb: list[list[float]] = []
     batch_size = 10  # DashScope embedding batch 上限
@@ -65,50 +87,103 @@ def _cache_path(video_dir: str) -> str:
     return os.path.join(cfg.output_root, video_dir, "retrieval_emb.npz")
 
 
+def _validate(matrices, counts):
+    dims = set()
+    for matrix, count in zip(matrices, counts, strict=True):
+        if (matrix.ndim != 2 or matrix.shape[0] != count or (count and not matrix.shape[1])
+                or matrix.dtype.kind != "f" or not np.isfinite(matrix).all()):
+            raise ValueError("向量形状、类型或数值无效")
+        if matrix.shape[1]:
+            dims.add(matrix.shape[1])
+    if len(dims) > 1:
+        raise ValueError("事件与语段向量维度不一致")
+
+
+def _checksum(key, matrices):
+    digest = sha256(key.encode())
+    for matrix in matrices:
+        digest.update(str((matrix.shape, matrix.dtype.str)).encode())
+        digest.update(matrix.tobytes())
+    return digest.hexdigest()
+
+
+def _read_cache(path, key, counts):
+    # Windows 上损坏的 ZIP 可能在 np.load 返回上下文前抛错，必须自行关闭文件。
+    with path.open("rb") as stream, np.load(stream, allow_pickle=False) as data:
+        if data["version"].item() != _FORMAT or data["key"].item() != key:
+            raise ValueError("缓存版本、模型或有序输入变化")
+        matrices = data["events_emb"], data["segs_emb"]
+        _validate(matrices, counts)
+        if data["checksum"].item() != _checksum(key, matrices):
+            raise ValueError("缓存内容校验不通过")
+        return matrices
+
+
+def _publish(path, key, counts, matrices):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            np.savez(stream, version=_FORMAT, key=key, checksum=_checksum(key, matrices),
+                     events_emb=matrices[0], segs_emb=matrices[1])
+        verified = _read_cache(tmp, key, counts)
+        if not all(np.array_equal(a, b) for a, b in zip(verified, matrices, strict=True)):
+            raise ValueError("向量缓存回读内容不一致")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 @functools.lru_cache(maxsize=8)
+def _vectors(path, model, version, events, segments):
+    # 编码采用模型默认维度与原始文本。改变编码选项时同步变更格式版本。
+    key = sha256(json.dumps([version, model, events, segments], ensure_ascii=False,
+                            separators=(",", ":")).encode()).hexdigest()
+    counts = len(events), len(segments)
+    try:
+        matrices = _read_cache(path, key, counts)
+        logger.debug("向量磁盘缓存命中")
+    except (OSError, EOFError, KeyError, ValueError, BadZipFile, ZlibError, TypeError) as exc:
+        if isinstance(exc, FileNotFoundError):
+            reason = "文件不存在"
+        elif isinstance(exc, KeyError):
+            reason = "旧格式或缺少字段"
+        elif isinstance(exc, ValueError) and str(exc).startswith("缓存版本"):
+            reason = "格式、模型或有序输入变化"
+        else:
+            reason = "损坏或校验失败"
+        logger.info("向量缓存未命中：%s", reason)
+        matrices = tuple(np.asarray(_embed_texts([text for _, text in group]), dtype=np.float32)
+                         if group else np.empty((0, 0), dtype=np.float32)
+                         for group in (events, segments))
+        _validate(matrices, counts)
+        _publish(path, key, counts, matrices)
+    # 不允许调用方经由返回数组修改 LRU 内的矩阵内容。
+    return tuple(np.frombuffer(m.tobytes(), dtype=m.dtype).reshape(m.shape) for m in matrices)
+
+
 def build_or_load_embeddings(
-    video_dir: str,
+    video_dir: str, *, snapshot=None,
 ) -> tuple[np.ndarray, np.ndarray, list[str], list[str]]:
-    """构建或加载一集的 embedding (events.retrieval_text + segments.text).
+    """按同一快照内有序的 ID 和实际编码文本复用向量，返回值保持四元组。"""
+    path = Path(_cache_path(video_dir)).absolute()
+    if snapshot is None:
+        events, _, _, segments, _ = read_episode(path.parent)
+    else:
+        events, segments = snapshot
+    event_rows = tuple((e["event_id"], build_searchable_text(e)) for e in events)
+    segment_rows = tuple((s["segment_id"], s.get("text", "")) for s in segments)
+    with embedding_session() as model:
+        hits = _vectors.cache_info().hits
+        ev, seg = _vectors(path, model, _FORMAT, event_rows, segment_rows)
+        if _vectors.cache_info().hits > hits:
+            logger.debug("向量内存缓存命中")
+    return ev.view(), seg.view(), [t for _, t in event_rows], [t for _, t in segment_rows]
 
-    首次调用时 embedding (慢, ~3-10s), 持久化 .npz; 后续加载 (<100ms).
-    events/segments 数量变化 (重新建库) 时自动重建.
-    内存缓存: 同 video_dir 的多次调用直接返回 (lru_cache, maxsize=8).
-    调用方必须把返回的 ndarray 当只读 (vector_search 等只做矩阵乘法, 安全).
 
-    Returns:
-        (events_emb, segs_emb, events_text, segs_text)
-        events_emb: (N_events, 1024); segs_emb: (N_segs, 1024)
-    """
-    cache = _cache_path(video_dir)
-    cfg = get_config()
-    ep_dir = os.path.join(cfg.output_root, video_dir)
-
-    events = load_json(os.path.join(ep_dir, "stage3_kb.json")).get("events", []) or []
-    segments = load_json(os.path.join(ep_dir, "audio.json")).get("segments", []) or []
-    events_text = [build_searchable_text(e) for e in events]
-    segs_text = [s.get("text", "") for s in segments]
-
-    # 快速路径: 缓存存在 + 数量匹配 → 直接加载
-    if os.path.isfile(cache):
-        data = np.load(cache)
-        if (
-            int(data["events_emb"].shape[0]) == len(events_text)
-            and int(data["segs_emb"].shape[0]) == len(segs_text)
-        ):
-            return data["events_emb"], data["segs_emb"], events_text, segs_text
-
-    # 慢路径: 首次建 embedding
-    logger.info(
-        f"[retriever] 建 embedding: {len(events_text)} events + "
-        f"{len(segs_text)} segments (首次, 后续走缓存)"
-    )
-    events_emb = _embed_texts(events_text)
-    segs_emb = _embed_texts(segs_text)
-    os.makedirs(os.path.dirname(cache), exist_ok=True)
-    np.savez(cache, events_emb=events_emb, segs_emb=segs_emb)
-    logger.info(f"[retriever] embedding 已缓存: {cache}")
-    return events_emb, segs_emb, events_text, segs_text
+build_or_load_embeddings.cache_clear = _vectors.cache_clear
+build_or_load_embeddings.cache_info = _vectors.cache_info
 
 
 # ============================================================

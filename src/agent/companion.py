@@ -81,7 +81,7 @@ def _retrieve(query, video_dir, events, actions, scenes, segments, video_time, t
               *, arcs=(), hierarchy=True):
     """返回时间安全的证据行、工作记忆和可观察的时间策略。"""
     from src.agent.playback import Timeline, PlaybackIndex, time_policy, working_memory
-    from src.agent.retriever import build_or_load_embeddings, embed_query
+    from src.agent.retriever import build_or_load_embeddings, embed_query, embedding_session
 
     t = float(video_time) if video_time is not None else None
     policy = time_policy(query)
@@ -89,9 +89,10 @@ def _retrieve(query, video_dir, events, actions, scenes, segments, video_time, t
     rows = timeline.at(t)
     if not rows:
         return [], [], 0., "", policy
-    event_vec, segment_vec, *_ = build_or_load_embeddings(video_dir)
-    index = PlaybackIndex(rows, event_vec, segment_vec)
-    vector = embed_query(query)
+    with embedding_session():
+        event_vec, segment_vec, *_ = build_or_load_embeddings(video_dir, snapshot=(events, segments))
+        index = PlaybackIndex(rows, event_vec, segment_vec)
+        vector = embed_query(query)
     hits, top = index.search(query, vector, t, depth=5, policy=policy)
     if hierarchy:
         from src.agent.hierarchy import HistoryIndex, intent_mix

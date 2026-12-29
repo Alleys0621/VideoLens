@@ -40,7 +40,7 @@ def test_online_parity(ep, monkeypatch):
     q = "什么时候吃晚饭"
     vec = np.array([.6, .8])
     mat = np.array([[0.,1.], [1.,0.], [1.,1.]])
-    monkeypatch.setattr(retriever, "build_or_load_embeddings", lambda v: (mat, mat, [], []))
+    monkeypatch.setattr(retriever, "build_or_load_embeddings", lambda v, *, snapshot: (mat, mat, [], []))
     monkeypatch.setattr(retriever, "embed_query", lambda text: vec)
     lexical = BM25Index([retriever.build_searchable_text(e) for e in docs[:2]]).search(q, 5)
     dense = retriever.vector_search(vec, mat[:2], 5)
@@ -208,7 +208,7 @@ def test_timeline_hides_unfinished_audio_and_future_scene(ep, monkeypatch):
     assert timeline.at(6)[0].segment == 0
     assert timeline.at(125)[0].data == e and timeline.at(None)[0].data == e
     assert len(timeline.at(66)) == 2 and not timeline.at(66,include_actions=False)
-    monkeypatch.setattr(retriever,"build_or_load_embeddings",lambda _: (np.ones((1,3)),np.eye(3),[],[]))
+    monkeypatch.setattr(retriever,"build_or_load_embeddings",lambda _, *, snapshot: (np.ones((1,3)),np.eye(3),[],[]))
     monkeypatch.setattr(retriever,"embed_query",lambda _: np.array([0.,1.,0.]))
     hits,selected,_,memory,_ = _retrieve("刚才谁说晚饭", "test", events, acts, ep.scenes, segs, 66)
     assert len(hits) == len(selected) == 1
@@ -253,7 +253,7 @@ def test_competing_actions_cannot_pool_votes(ep):
 
 def test_empty_view_does_not_call_cloud(ep,monkeypatch):
     from src.agent.companion import _retrieve
-    monkeypatch.setattr(retriever,"build_or_load_embeddings",lambda _: pytest.fail("不应建索引"))
+    monkeypatch.setattr(retriever,"build_or_load_embeddings",lambda _, **kw: pytest.fail("不应建索引"))
     hits, rows, top, mem, _ = _retrieve("刚才发生什么", "test",list(ep.events.values()),
                                        list(ep.actions.values()),ep.scenes,list(ep.segs.values()),0)
     assert not hits and not rows and not mem and top == 0
@@ -321,7 +321,7 @@ def test_causal_runtime_matches_evaluation_and_renders_in_order(ep, monkeypatch)
     q = "为什么去奶奶家，之前爷爷说了什么？"
     mat = np.eye(3)
     query_vector = mat[2]
-    monkeypatch.setattr(retriever, "build_or_load_embeddings", lambda _: (mat, mat, [], []))
+    monkeypatch.setattr(retriever, "build_or_load_embeddings", lambda v, *, snapshot: (mat, mat, [], []))
     monkeypatch.setattr(retriever, "embed_query", lambda _: query_vector)
     matrix = {v["title"]: mat[i] for i, v in enumerate(ep.events.values())}
     matrix[PREFIX + q] = query_vector

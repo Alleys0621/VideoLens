@@ -10,12 +10,12 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import threading
+from pathlib import Path
 
+from src.agent.episode_snapshot import read_episode
 from src.core.config import get_config
-from src.core.helpers.json_utils import load_json
 from src.core.logging import get_logger
 from src.agent.mem0_client import add_conversation_memory
 from src.agent.profile_store import increment_message_counter
@@ -28,45 +28,14 @@ from src.agent.profile_updater import (
 logger = get_logger()
 
 
-@functools.lru_cache(maxsize=8)
 def load_episode_data(video_dir: str, *, include_arcs=False) -> tuple:
-    """加载一集的 events / actions / scenes / audio_segments.
+    """返回按内容版本缓存的只读剧集数据，可选第五项为剧情线。"""
+    data = read_episode(Path(get_config().output_root) / video_dir)
+    return data if include_arcs else data[:4]
 
-    内存缓存: 同 video_dir 的多次调用直接返回 (lru_cache, maxsize=8).
-    若 stage3_kb.json 被重新生成, 需 `load_episode_data.cache_clear()`.
 
-    Returns:
-        (events, actions, scenes, segments) —
-        events/actions 来自 stage3_kb.json,
-        scenes 来自 visual.json,
-        segments 来自 audio.json (Stage 1 ASR, 含 begin_time/end_time/speaker_pred/text).
-        include_arcs=True 时增加第五项，按 arc_updates 原始顺序提供事件 ID 列表。
-    """
-    cfg = get_config()
-    ep_dir = os.path.join(cfg.output_root, video_dir)
-    kb_path = os.path.join(ep_dir, "stage3_kb.json")
-    visual_path = os.path.join(ep_dir, "visual.json")
-    audio_path = os.path.join(ep_dir, "audio.json")
-
-    if not os.path.isfile(kb_path):
-        raise FileNotFoundError(f"未建库: {kb_path}; 先跑 Stage 1-3")
-
-    kb = load_json(kb_path)
-    events = kb.get("events", []) or []
-    actions = kb.get("actions", []) or []
-
-    scenes = []
-    if os.path.isfile(visual_path):
-        scenes = load_json(visual_path).get("scenes", []) or []
-
-    segments = []
-    if os.path.isfile(audio_path):
-        segments = load_json(audio_path).get("segments", []) or []
-
-    if include_arcs:
-        arcs = [r.get("related_event_ids") or [] for r in kb.get("arc_updates") or []]
-        return events, actions, scenes, segments, arcs
-    return events, actions, scenes, segments
+load_episode_data.cache_clear = read_episode.cache_clear
+load_episode_data.cache_info = read_episode.cache_info
 
 
 def scene_id_to_keyframe(scene_id: str, scenes: list) -> str:
