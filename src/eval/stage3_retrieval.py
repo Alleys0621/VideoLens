@@ -20,6 +20,7 @@ import math
 import os
 from typing import Any
 
+from src.agent.retriever import BM25Index, build_searchable_text
 from src.core.config import get_config
 from src.core.helpers.json_utils import load_json, save_json
 from src.core.helpers.text_utils import extract_json_obj
@@ -27,10 +28,6 @@ from src.core.llm.qwen_text import QwenTextClient
 from src.core.logging import get_logger
 
 logger = get_logger()
-
-# BM25 超参 (Robertson-Sparck Jones 经验值)
-BM25_K1 = 1.5
-BM25_B = 0.75
 
 # 单次 LLM 批量生成的 event 数
 QUERY_BATCH_SIZE = 8
@@ -131,77 +128,6 @@ def generate_queries(events: list[dict], client: QwenTextClient,
         results[i]["event_id"] = e.get("event_id", results[i].get("event_id", ""))
 
     return results
-
-
-# ============================================================
-# Step 2: BM25 索引 (jieba 分词, 自实现)
-# ============================================================
-
-def _tokenize(text: str) -> list[str]:
-    """jieba 切词 + 过滤空白/单字噪声."""
-    import jieba
-    tokens = jieba.lcut(text or "")
-    return [t.strip() for t in tokens if t.strip() and len(t.strip()) > 1]
-
-
-class BM25Index:
-    """简单 BM25 实现, 支持 Chinese via jieba."""
-
-    def __init__(self, docs: list[str]):
-        self.docs_tokens = [_tokenize(d) for d in docs]
-        self.n_docs = len(self.docs_tokens)
-        self.avg_dl = (
-            sum(len(t) for t in self.docs_tokens) / self.n_docs
-            if self.n_docs else 0.0
-        )
-        # 文档频率
-        self.df: dict[str, int] = {}
-        for tokens in self.docs_tokens:
-            for tok in set(tokens):
-                self.df[tok] = self.df.get(tok, 0) + 1
-        # IDF (Robertson-Sparck Jones + 1 平滑)
-        self.idf: dict[str, float] = {
-            tok: math.log(1 + (self.n_docs - df + 0.5) / (df + 0.5))
-            for tok, df in self.df.items()
-        }
-        # 各文档词频
-        self.tf: list[dict[str, int]] = []
-        for tokens in self.docs_tokens:
-            tf: dict[str, int] = {}
-            for t in tokens:
-                tf[t] = tf.get(t, 0) + 1
-            self.tf.append(tf)
-
-    def score(self, query_tokens: list[str], doc_idx: int) -> float:
-        tf_map = self.tf[doc_idx]
-        dl = sum(tf_map.values())
-        if dl == 0:
-            return 0.0
-        score = 0.0
-        denom_norm = BM25_K1 * (1 - BM25_B + BM25_B * dl / (self.avg_dl or 1.0))
-        for tok in query_tokens:
-            if tok not in tf_map:
-                continue
-            tf = tf_map[tok]
-            idf = self.idf.get(tok, 0.0)
-            score += idf * (tf * (BM25_K1 + 1)) / (tf + denom_norm)
-        return score
-
-    def search(self, query: str, top_k: int = 10) -> list[tuple[int, float]]:
-        q_tokens = _tokenize(query)
-        scored = [(i, self.score(q_tokens, i)) for i in range(self.n_docs)]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        return scored[:top_k]
-
-
-def build_searchable_text(e: dict) -> str:
-    """拼接 event 的可检索文本."""
-    parts = [
-        e.get("title", ""),
-        e.get("retrieval_text", ""),
-        " ".join(e.get("keywords") or []),
-    ]
-    return " ".join(p for p in parts if p)
 
 
 # ============================================================

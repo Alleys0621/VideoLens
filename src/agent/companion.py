@@ -1,7 +1,7 @@
 """对话为核心的陪看架构 (AlleysVid 唯一主入口).
 
-核心设计 (经过 E1-E5 实验验证):
-  - 每轮都检索 KB, 但 prompt 引导"按需引用" (避免 context pollution 又保证事实正确率 ~95%)
+核心设计:
+  - 有播放进度时按可见范围检索已完成事件与进行中事件的已播动作
   - L1 + L2 画像始终注入 user prompt
   - 5 轮短期记忆始终注入
   - Mem0 长期记忆始终注入
@@ -15,15 +15,11 @@
 
 from __future__ import annotations
 
-import os
 import time
-from pathlib import Path
 
-from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
 from src.core.config import get_config
-from src.core.helpers.json_utils import load_json
 from src.core.logging import get_logger
 
 logger = get_logger()
@@ -68,63 +64,43 @@ def _get_main_llm() -> tuple[ChatOpenAI, str]:
 # 数据加载 (跟 companion.py 一致, 但简化)
 # ============================================================
 
-def _load_video_data(video_dir: str) -> tuple[list, list, list, list]:
-    """加载一集的 events / actions / scenes / segments.
+def _load_video_data(video_dir: str) -> tuple[list, list, list, list, list]:
+    """加载一集的 events / actions / scenes / segments / arcs.
 
     复用 video_utils.load_episode_data (走 stage3_kb.json + visual.json + audio.json).
     """
     from src.agent.video_utils import load_episode_data
-    return load_episode_data(video_dir)
-
-
-def _load_video_summary(video_dir: str) -> dict | None:
-    """加载视频梗概 (如果有)."""
-    cfg = get_config()
-    p = os.path.join(cfg.output_root, video_dir, "video_summary.json")
-    if not os.path.isfile(p):
-        return None
-    return load_json(p)
+    return load_episode_data(video_dir, include_arcs=True)
 
 
 # ============================================================
-# 检索 (跟 companion.py 一致: BM25 + 向量 + RRF + 时间 boost)
+# 检索与时间约束
 # ============================================================
 
-def _retrieve(
-    query: str,
-    video_dir: str,
-    events: list,
-    scenes: list,
-    segments: list,
-    video_time: float | None,
-    top_k: int = 3,
-) -> tuple[list[tuple[int, float]], list[dict], float]:
-    """混合检索 + 时间 boost. 返回 (events_fused, selected, top_score).
+def _retrieve(query, video_dir, events, actions, scenes, segments, video_time, top_k=3,
+              *, arcs=(), hierarchy=True):
+    """返回时间安全的证据行、工作记忆和可观察的时间策略。"""
+    from src.agent.playback import Timeline, PlaybackIndex, time_policy, working_memory
+    from src.agent.retriever import build_or_load_embeddings, embed_query
 
-    复用 companion.py 的 BM25Index (跟 v1 同源, 避免 import rank_bm25).
-    """
-    from src.agent.retriever import (
-        build_or_load_embeddings, embed_query, vector_search,
-        rrf_fuse, apply_time_boost,
-    )
-    from src.eval.stage3_retrieval import BM25Index, build_searchable_text
-
-    # BM25 (跟 companion.py 一致)
-    index = BM25Index([build_searchable_text(e) for e in events]) if events else None
-    bm25_hits = index.search(query, top_k=5) if index else []
-    top_score = float(bm25_hits[0][1]) if bm25_hits else 0.0
-
-    # 向量检索
-    events_emb, _segs_emb, _et, _st = build_or_load_embeddings(video_dir)
-    query_emb = embed_query(query)
-    events_vec_hits = vector_search(query_emb, events_emb, top_k=5)
-
-    # RRF + 时间 boost
-    events_fused = rrf_fuse(bm25_hits, events_vec_hits, top_k=5)
-    events_fused = apply_time_boost(events_fused, events, scenes, video_time)
-
-    selected = [events[i] for i, _ in events_fused[:top_k]]
-    return events_fused, selected, top_score
+    t = float(video_time) if video_time is not None else None
+    policy = time_policy(query)
+    timeline = Timeline(events, actions, scenes, segments)
+    rows = timeline.at(t)
+    if not rows:
+        return [], [], 0., "", policy
+    event_vec, segment_vec, *_ = build_or_load_embeddings(video_dir)
+    index = PlaybackIndex(rows, event_vec, segment_vec)
+    vector = embed_query(query)
+    hits, top = index.search(query, vector, t, depth=5, policy=policy)
+    if hierarchy:
+        from src.agent.hierarchy import HistoryIndex, intent_mix
+        history = HistoryIndex(timeline, rows, segment_vec, arcs)
+        mix = intent_mix(query, policy)
+        hits = history.fuse(hits, history.search(query, vector), mix, 5,
+                            facts=history.plot_facts(query) if mix.plot else None)
+    selected = [r.data for r, _ in hits[:top_k]]
+    return hits, selected, top, working_memory(rows, t), policy
 
 
 # ============================================================
@@ -138,57 +114,27 @@ def _build_system_prompt() -> str:
     return (prompts.get("system") or "").strip()
 
 
-def _format_video_kb(selected: list[dict]) -> str:
+def _format_video_kb(selected: list[dict], *, causal=False) -> str:
     """格式化 video_kb 检索结果 (作为'参考', 不是必须用)."""
+    from src.agent.hierarchy import evidence_text
     if not selected:
         return "(本集知识库未检索到强相关内容, 你可以基于对话上下文自由回应)"
     parts = []
+    selected_ids = {row.get("event_id") for row in selected}
+    if causal:
+        selected = sorted(selected, key=lambda e: e.get("retrieval_span") or (float("inf"),))
+        parts.append("按播放顺序核对起因、过程和结果。时间先后或同一剧情线不能单独证明因果，缺少证据时说明不确定。")
     for e in selected:
         title = e.get("title", "")
         participants = ", ".join(e.get("participants", []) or [])
-        summary = e.get("summary", "")
-        line = f"- [{title}]"
+        summary = evidence_text(e, selected_ids)
+        line = f"- [{e.get('event_id','')} {title}]"
         if participants:
             line += f" 角色: {participants}"
         if summary:
             line += f"\n  摘要: {summary}"
         parts.append(line)
     return "\n".join(parts)
-
-
-def _format_working_memory(video_time: float | None, events: list, actions: list) -> str:
-    """按 video_time 找当前 event 的工作记忆. 真·间隙/无 video_time 返回空串 (跳过该块)."""
-    if video_time is None or not events or not actions:
-        return ""
-    aid2t: dict[str, tuple[float, float]] = {}
-    for a in actions:
-        ts = (a.get("evidence") or {}).get("timestamp")
-        if ts and len(ts) == 2:
-            try:
-                aid2t[a.get("action_id")] = (float(ts[0]), float(ts[1]))
-            except (TypeError, ValueError):
-                continue
-    if not aid2t:
-        return ""
-    evt_ranges: list[tuple[float, float, dict]] = []
-    for e in events:
-        ets = [aid2t[x["action_id"]] for x in (e.get("actions") or []) if x.get("action_id") in aid2t]
-        if ets:
-            evt_ranges.append((min(t[0] for t in ets), max(t[1] for t in ets), e))
-    if not evt_ranges:
-        return ""
-    hit = next((r for r in evt_ranges if r[0] <= video_time <= r[1]), None)
-    if hit is None:
-        hit = min(evt_ranges, key=lambda r: min(abs(video_time - r[0]), abs(video_time - r[1])))
-        gap = min(abs(video_time - hit[0]), abs(video_time - hit[1]))
-        if gap > 5:
-            return ""
-    start, end, e = hit
-    title = (e.get("title") or "").strip()
-    summary = (e.get("summary") or "").strip()
-    if not summary:
-        return ""
-    return f"{title}\n{summary}\n（大概在 {start:.0f}~{end:.0f} 秒）"
 
 
 def _format_short_term_memory(chat_history: list[dict], n: int = 10) -> str:
@@ -319,13 +265,16 @@ def _build_user_prompt(
     blocks = prompts.get("user_blocks", {}) or {}
     tail = prompts.get("user_tail", "")
 
+    from src.agent.hierarchy import intent_mix
+    from src.agent.playback import time_policy
+    causal = intent_mix(query, time_policy(query)).intent in ("因果", "即时因果")
     # 各段内容 (key 对应 yaml user_blocks 的块名)
     contents: dict[str, str] = {
         "working_memory": working_memory,
         "user_profile": _format_l1_l2(user_profile, show_profile),
         "short_term_memory": _format_short_term_memory(chat_history, n=10),
         "episode_memory": _format_episode_memory(long_term),
-        "video_kb": _format_video_kb(selected),
+        "video_kb": _format_video_kb(selected, causal=causal),
         "web_search": web_results_text,
     }
 
@@ -370,12 +319,10 @@ def companion_chat(
     """
     t_start = time.time()
     chat_history = chat_history or []
-    cfg = get_config()
     video_label = video_dir
 
     # 1. 加载数据
-    events, actions, scenes, segments = _load_video_data(video_dir)
-    video_summary = _load_video_summary(video_dir)
+    events, actions, scenes, segments, arcs = _load_video_data(video_dir)
     show = video_dir.split("/")[0] if video_dir else ""
 
     # 2. L1 / L2 画像
@@ -389,14 +336,15 @@ def companion_chat(
         user_profile = load_user_profile(user_id)
         if show:
             show_profile = load_show_profile(user_id, show)
-        # watching_state: 前端持续上报的最新坐标, 优先于 configurable 快照
-        watching = load_watching_state(user_id)
-        if watching and watching.get("video_time") is not None:
-            video_time = watching["video_time"]
+        # 提问时刻优先。只有在缺少快照时才采用同一剧集的观看进度。
+        if video_time is None:
+            watching = load_watching_state(user_id)
+            if watching and watching.get("video_dir") == video_dir:
+                video_time = watching.get("video_time")
 
     # 3. 检索 (KB) - 每轮都跑, 给 LLM 当参考
-    events_fused, selected, top_score = _retrieve(
-        query, video_dir, events, scenes, segments, video_time, top_k=3,
+    hits, selected, top_score, working_memory, policy = _retrieve(
+        query, video_dir, events, actions, scenes, segments, video_time, top_k=3, arcs=arcs,
     )
 
     # 4. Mem0 长期记忆
@@ -426,7 +374,6 @@ def companion_chat(
     t_retrieval = time.time()
 
     # 6. 构建 prompt
-    working_memory = _format_working_memory(video_time, events, actions)
     system = _build_system_prompt()
     user_prompt = _build_user_prompt(
         query=query,
@@ -483,19 +430,31 @@ def companion_chat(
             pass
 
     # 10. reasoning
+    from src.agent.hierarchy import intent_mix
+    mix = intent_mix(query, policy)
     retrieved = [
-        {"event_id": events[i].get("event_id", ""),
-         "title": events[i].get("title", ""),
+        {"event_id": row.data.get("event_id", ""),
+         "title": row.data.get("title", ""),
+         "action_id": row.data.get("action_id"),
+         "support": row.data.get("support"),
+         "plot_link": row.data.get("plot_link"),
+         "parts": row.data.get("retrieval_parts"),
+         "span": row.span,
          "score": round(float(s), 3)}
-        for i, s in events_fused
+        for row, s in hits
     ]
     reasoning = {
         "architecture": "v2_dialog_first",
         "main_llm_model": _main_model_key,
         "query": query,
         "top_score": round(top_score, 3),
+        "playback_time": video_time,
+        "time_intent": policy.intent,
+        "time_weight": policy.weight,
+        "retrieval_intent": mix.intent,
+        "weights": {"event": mix.event, "action": mix.action, "plot_gain": mix.plot},
         "retrieved": retrieved,
-        "selected": [{"event_id": e.get("event_id"), "title": e.get("title"),
+        "selected": [{"event_id": e.get("event_id"), "action_id": e.get("action_id"), "title": e.get("title"),
                       "participants": e.get("participants", []),
                       "summary": e.get("summary", "")} for e in selected],
         "user_profile_loaded": user_profile is not None,

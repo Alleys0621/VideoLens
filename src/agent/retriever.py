@@ -8,6 +8,7 @@ RRF 融合 BM25 + 向量双路 rank, 兼顾关键词精确匹配 + 语义匹配.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import numpy as np
 
@@ -82,7 +83,6 @@ def build_or_load_embeddings(
     cache = _cache_path(video_dir)
     cfg = get_config()
     ep_dir = os.path.join(cfg.output_root, video_dir)
-    from src.eval.stage3_retrieval import build_searchable_text
 
     events = load_json(os.path.join(ep_dir, "stage3_kb.json")).get("events", []) or []
     segments = load_json(os.path.join(ep_dir, "audio.json")).get("segments", []) or []
@@ -221,3 +221,99 @@ def apply_time_boost(
             boosted.append((idx, score))
     boosted.sort(key=lambda x: x[1], reverse=True)
     return boosted
+
+
+# BM25 超参 (Robertson-Sparck Jones 经验值)
+BM25_K1 = 1.5
+BM25_B = 0.75
+
+def _tokenize(text: str) -> list[str]:
+    """jieba 切词 + 过滤空白/单字噪声."""
+    import jieba
+    tokens = jieba.lcut(text or "")
+    return [t.strip() for t in tokens if t.strip() and len(t.strip()) > 1]
+
+
+class BM25Index:
+    """简单 BM25 实现, 支持 Chinese via jieba."""
+
+    def __init__(self, docs: list[str]):
+        self.docs_tokens = [_tokenize(d) for d in docs]
+        self.n_docs = len(self.docs_tokens)
+        self.avg_dl = (
+            sum(len(t) for t in self.docs_tokens) / self.n_docs
+            if self.n_docs else 0.0
+        )
+        # 文档频率
+        self.df: dict[str, int] = {}
+        for tokens in self.docs_tokens:
+            for tok in set(tokens):
+                self.df[tok] = self.df.get(tok, 0) + 1
+        # IDF (Robertson-Sparck Jones + 1 平滑)
+        self.idf: dict[str, float] = {
+            tok: math.log(1 + (self.n_docs - df + 0.5) / (df + 0.5))
+            for tok, df in self.df.items()
+        }
+        # 各文档词频
+        self.tf: list[dict[str, int]] = []
+        for tokens in self.docs_tokens:
+            tf: dict[str, int] = {}
+            for t in tokens:
+                tf[t] = tf.get(t, 0) + 1
+            self.tf.append(tf)
+
+    def score(self, query_tokens: list[str], doc_idx: int) -> float:
+        tf_map = self.tf[doc_idx]
+        dl = sum(tf_map.values())
+        if dl == 0:
+            return 0.0
+        score = 0.0
+        denom_norm = BM25_K1 * (1 - BM25_B + BM25_B * dl / (self.avg_dl or 1.0))
+        for tok in query_tokens:
+            if tok not in tf_map:
+                continue
+            tf = tf_map[tok]
+            idf = self.idf.get(tok, 0.0)
+            score += idf * (tf * (BM25_K1 + 1)) / (tf + denom_norm)
+        return score
+
+    def search(self, query: str, top_k: int = 10, *, legacy_zeros: bool = False) -> list[tuple[int, float]]:
+        """零分文档没有关键词证据。仅复现实验基线时允许其按原始次序参与排名。"""
+        q_tokens = _tokenize(query)
+        scored = [(i, self.score(q_tokens, i)) for i in range(self.n_docs)]
+        if not legacy_zeros:
+            scored = [(i, s) for i, s in scored if s > 0]
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[:top_k]
+
+
+def build_searchable_text(e: dict) -> str:
+    """拼接 event 的可检索文本."""
+    parts = [
+        e.get("title", ""),
+        e.get("retrieval_text", ""),
+        " ".join(e.get("keywords") or []),
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def rank_events(
+    query: str, events: list[dict], scenes: list[dict], video_time: float | None,
+    query_emb: np.ndarray | None, doc_emb: np.ndarray | None, *,
+    depth: int = 5, index: BM25Index | None = None, legacy_zeros: bool = False,
+) -> dict[str, list[tuple[int, float]]]:
+    """共享基础排序。调用方先选定可见集合，事件、BM25 和向量必须同序。"""
+    if depth < 1:
+        raise ValueError("depth 要大于 0")
+    index = index or BM25Index([build_searchable_text(e) for e in events])
+    if index.n_docs != len(events):
+        raise ValueError("事件与 BM25 索引数量不一致")
+    lexical = index.search(query, top_k=depth, legacy_zeros=legacy_zeros)
+    if query_emb is None and doc_emb is None:
+        return {"R0": lexical}
+    if query_emb is None or doc_emb is None or len(doc_emb) != len(events):
+        raise ValueError("事件与向量数量不一致")
+    dense = vector_search(query_emb, doc_emb, top_k=depth)
+    fused = rrf_fuse(lexical, dense, top_k=depth)
+    return {"R0": lexical, "R1": dense, "R2": fused,
+            "R3": apply_time_boost(fused, events, scenes, video_time)}

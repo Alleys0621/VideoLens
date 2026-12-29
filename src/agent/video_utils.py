@@ -29,7 +29,7 @@ logger = get_logger()
 
 
 @functools.lru_cache(maxsize=8)
-def load_episode_data(video_dir: str) -> tuple[list, list, list, list]:
+def load_episode_data(video_dir: str, *, include_arcs=False) -> tuple:
     """加载一集的 events / actions / scenes / audio_segments.
 
     内存缓存: 同 video_dir 的多次调用直接返回 (lru_cache, maxsize=8).
@@ -40,6 +40,7 @@ def load_episode_data(video_dir: str) -> tuple[list, list, list, list]:
         events/actions 来自 stage3_kb.json,
         scenes 来自 visual.json,
         segments 来自 audio.json (Stage 1 ASR, 含 begin_time/end_time/speaker_pred/text).
+        include_arcs=True 时增加第五项，按 arc_updates 原始顺序提供事件 ID 列表。
     """
     cfg = get_config()
     ep_dir = os.path.join(cfg.output_root, video_dir)
@@ -62,6 +63,9 @@ def load_episode_data(video_dir: str) -> tuple[list, list, list, list]:
     if os.path.isfile(audio_path):
         segments = load_json(audio_path).get("segments", []) or []
 
+    if include_arcs:
+        arcs = [r.get("related_event_ids") or [] for r in kb.get("arc_updates") or []]
+        return events, actions, scenes, segments, arcs
     return events, actions, scenes, segments
 
 
@@ -134,7 +138,7 @@ def async_maybe_update_profile(
 def load_watching_state(user_id: str) -> dict | None:
     """读 watching_state 表的实时坐标. user_id='default'/无记录返回 None.
 
-    给 agent 的检索做 video_time 锚点: 优先于 configurable.video_time (提交瞬间快照).
+    给 agent 的检索做 video_time 锚点: 仅在缺少同集提交快照时使用.
     """
     if not user_id or user_id == "default":
         return None
