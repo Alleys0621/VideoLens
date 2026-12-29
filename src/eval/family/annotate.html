@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家有儿女 · VideoLens 标注台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f6;font:15px/1.55 "Microsoft Yahei",sans-serif;color:#183344}
+header,.bar,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{background:#112e3c;color:white;padding:16px 4%}header strong{font-size:20px;letter-spacing:.3px}
+main{max-width:1560px;margin:auto;padding:20px 4%}.bar{margin-bottom:16px}.right{margin-left:auto}
+button,select,input,textarea{border:1px solid #ccd9dd;border-radius:7px;background:white;font:inherit;color:inherit;padding:7px 11px;max-width:100%}
+button{cursor:pointer;color:#164357;font-weight:600}button:hover{border-color:#038678;background:#e9f6f3}.primary{background:#006f63;color:white;border-color:#006f63}.primary:hover{background:#035449}
+button:disabled{opacity:.45;cursor:default}textarea{width:100%;resize:vertical;min-height:62px}input{width:100%}
+.grid{display:grid;grid-template-columns:1.12fr 1fr;gap:20px;align-items:start}.panel{background:white;border:1px solid #dae2e6;border-radius:12px;padding:20px}
+video{width:100%;max-height:52vh;background:#111d25;display:block;border-radius:7px;margin-bottom:14px}
+label{display:block;font-weight:600;margin:11px 0 5px}.muted,small{color:#576e79;font-size:13px}
+h2{font-size:18px;margin:0 0 10px}p{margin:9px 0}#time{font:600 17px monospace;color:#006f63}#status{font-size:13px;color:#acf0df}
+#steps{display:grid;grid-template-columns:repeat(10,1fr);gap:5px;margin-top:12px}#steps button{padding:5px;font-size:13px}.done{background:#d9f3eb}.selected{outline:2px solid #08766b}
+.hint{background:#ecf6f4;color:#135c55;padding:10px 13px;border-radius:7px;font-size:14px;margin:10px 0}
+#choices{max-height:260px;overflow:auto}.event{padding:8px;font-size:13px;border-bottom:1px solid #e3ebee;cursor:pointer}.event input{width:auto}
+#message{color:#ae3817;font-size:14px}.bottom{margin-top:16px;border-top:1px solid #e6edef;padding-top:14px}
+@media(min-width:901px){.left{position:sticky;top:12px}}@media(max-width:900px){.grid{grid-template-columns:1fr}main{padding:12px}.panel{padding:14px}}
+</style>
+<header><strong>VideoLens　原片标注台</strong><span id="status" class="right"></span>
+<button id="import">导入进度</button><input id="file" type="file" accept=".json" hidden><button id="export">导出 JSON</button></header>
+<main>
+<div class="bar"><select id="videoId"></select><select id="section"><option>问答</option><option>语音</option><option>事件</option></select><span id="progress"></span>
+<span class="muted right">先独立写题，再匹配事件。每次结束请导出备份。</span></div>
+<div class="grid"><div class="panel left"><video id="movie" controls preload="metadata"></video>
+<div class="row"><b id="time">0.00 s</b><button id="back">−3 秒</button><button id="forward">+3 秒</button><button id="clip" class="right">回放片段</button></div>
+<p class="muted" id="videoMsg"></p><div id="steps"></div>
+<p class="muted">深框为当前题，浅绿为已完成。先做第一季 01 和第二季 001 的前 10 题。有效进度以导出的 JSON 为准。</p>
+</div><div class="panel"><h2 id="title"></h2><div id="form"></div><p id="message" role="alert"></p>
+<div class="row bottom"><button id="prev">上一条</button><button id="next">跳过</button><button id="save" class="primary right">完成并下一条</button></div></div></div>
+</main>
+<script>
+const pack=__VL_PACK__, $=id=>document.getElementById(id), v=$('movie'), storage='vl-'+pack.version;
+let labels={}, index=0, tasks=[], task, state, stop=null, start=null, mapping=false;
+const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+try{labels=JSON.parse(localStorage.getItem(storage)||'{}')}catch{}
+const options=(list,val)=>list.map(x=>'<option '+(x===val?'selected':'')+'>'+esc(x)+'</option>').join('');
+$('videoId').innerHTML=options(Object.keys(pack.videos));
+function persist(){
+ try{localStorage.setItem(storage,JSON.stringify(labels));$('status').textContent='已在本机暂存'}
+ catch{$('status').textContent='浏览器存储不可用，请及时导出'}
+}
+function change(){state.done=false;persist();progress()}
+function progress(){
+ $('progress').textContent='本组 '+tasks.filter(x=>labels[x.id]?.done).length+' / '+tasks.length+'　全部 '+Object.values(labels).filter(x=>x.done).length+' / '+pack.tasks.length;
+ $('steps').innerHTML=tasks.map((x,i)=>'<button class="'+(i===index?'selected ':'')+(labels[x.id]?.done?'done':'')+'">'+(i+1)+'</button>').join('');
+ [...$('steps').children].forEach((b,i)=>b.onclick=()=>show(i))
+}
+function seek(s){stop=null;v.currentTime=Math.max(0,s)}
+function replay(){const [a,b]=task.span||[Math.max(0,Number(state.time||v.currentTime)-8),Number(state.time||v.currentTime)];seek(Math.max(0,a-.45));stop=b+.3;v.play().catch(()=>{})}
+v.ontimeupdate=()=>{$('time').textContent=v.currentTime.toFixed(2)+' s';if(stop!==null&&v.currentTime>=stop){v.pause();stop=null}};
+v.onloadedmetadata=()=>{if(start!=null) seek(start)};
+v.onerror=()=>$('videoMsg').textContent='无法播放。请保留页面和片源的相对位置，用 Edge 或 Chrome 打开本地 HTML。';
+$('back').onclick=()=>seek(v.currentTime-3);$('forward').onclick=()=>seek(v.currentTime+3);$('clip').onclick=replay;
+function select(key,title,list){return '<label>'+title+'</label><select data-key="'+key+'">'+options(['',...list],state[key])+'</select>'}
+function field(key,title,ph=''){return '<label>'+title+'</label><textarea rows="2" data-key="'+key+'" placeholder="'+esc(ph)+'">'+esc(state[key])+'</textarea>'}
+function stamp(){return Math.floor(v.currentTime*100)/100}
+function show(i){
+ v.pause();stop=null;mapping=false;index=i;task=tasks[i];state=labels[task.id]??={};$('message').textContent='';
+ const info=pack.videos[task.video];start=task.span?Math.max(0,task.span[0]-.45):Number(state.time||0);
+ if(v.getAttribute('src')!==info.src){v.setAttribute('src',info.src);v.load()}
+ else if(task.span||state.time)seek(start);
+ $('title').textContent=task.section+'　'+(i+1)+' / '+tasks.length;
+ $('videoMsg').textContent=task.span?'标注范围 '+task.span.join(' – ')+' 秒。回放含少量前后文，只标范围内的内容。':'原片秒数，可拖动进度条。提问后回看证据，保留原提问时刻。';
+ $('prev').disabled=i===0;$('next').disabled=i===tasks.length-1;
+ render();progress()
+}
+function render(){
+ let h='';
+ if(task.section==='问答'){
+ state.kind??=task.hint;
+ h='<div class="hint">建议题型　'+task.hint+'。以提问时已播放内容为准。因果题至少记录两处证据。</div>'+
+ '<div class="row">'+select('kind','类型',pack.types)+'<button id="mark">记录提问时刻</button></div>'+
+ (['指代','不可答'].includes(state.kind)?select('intent','主意图（独立于能否回答）',pack.types.slice(0,4)):'')+
+ '<label>提问时刻（原片秒）</label><input data-key="time" type="number" min="0" step="0.01" value="'+esc(state.time)+'">'+
+ field('question','观众会怎么问？','写自然问题，不复制事件标题。')+
+ (state.kind==='指代'||state.history?field('history','固定前文','写明上一轮对话，保留本题中的指代。'):'');
+ if(state.kind!=='不可答'){
+  h+=field('points','必答点','逐个写出答案必须包含的原片事实。')+
+  '<label>最小证据区间（秒）</label><input data-key="intervals" value="'+esc(state.intervals)+'" placeholder="12.5-16 30-34">'+
+  '<div class="row"><button id="begin">记起点</button><button id="end">追加终点</button><small id="pending"></small></div>';
+ }
+ h+=field('forbidden',state.kind==='不可答'?'缺证原因及禁透内容':'禁透内容（如有）');
+ if(state.kind!=='不可答'){
+  h+='<button id="map">核对可见事件并映射</button><div id="groups"></div>';
+ }
+ }else if(task.section==='语音'){
+  h='<div class="hint">只听当前片段。五名主角以外选“路人”，身份不明请选“不确定”。</div>'+
+  select('speaker','实际说话人',[...pack.speakers,'多人','不确定'])+select('emotion','主要语调',[...pack.emotions,'不确定'])+
+  field('transcript','逐字转写','保留口头语、重复和语气词。整段无法听清填 [听不清]。')+field('note','备注（可选）');
+ }else{
+  const e=pack.videos[task.video].events[task.eid];
+  h='<div class="hint">'+esc(e.title)+'</div><p>'+esc(e.summary)+'</p>'+
+  select('faithful','事件描述符合原片吗？',['正确','部分正确','错误','无法判断'])+
+  select('belongs','按情节发展，这件事应归入主线吗？',['是','否','无法判断'])+
+  field('note','原片依据或纠错（建议填写）','人物、动作、前因或结果具体错在哪里？')
+ }
+ $('form').innerHTML=h;
+ document.querySelectorAll('[data-key]').forEach(el=>el.oninput=()=>{
+  const k=el.dataset.key;state[k]=el.value;
+  if(['time','kind','question','points','intervals','history'].includes(k)){state.groups=[];mapping=false;if($('groups'))$('groups').innerHTML=''}
+  change();if(k==='kind')render()
+ });
+ if($('mark'))$('mark').onclick=()=>{v.pause();state.time=String(stamp());state.groups=[];mapping=false;change();render()};
+ if($('map')){
+  $('begin').onclick=()=>{state.pending=stamp();$('pending').textContent='从 '+state.pending+' 秒开始'};
+  $('end').onclick=()=>{if(state.pending==null||stamp()<=state.pending)return warn('请先记起点，再播放到终点。');
+   state.intervals=((state.intervals||'')+' '+state.pending+'-'+stamp()).trim();delete state.pending;state.groups=[];mapping=false;change();render()};
+  $('map').onclick=()=>{const err=check(false);if(err)return warn(err);mapping=true;state.groups=state.groups?.length?state.groups:[[]];groups()};
+  if(state.groups?.length&&!mapping)$('groups').textContent='已有 '+state.groups.length+' 组映射。修改问题后需重新映射。'
+ }
+}
+function groups(){
+ const info=pack.videos[task.video],g=state.groups,active=g.at(-1), spans=state.intervals.trim().split(/\s+/).map(p=>p.split('-').map(Number));
+ const items=Object.entries(info.events).filter(([id,e])=>e.span[1]<=+state.time);
+ const overlap=e=>spans.some(([a,b])=>e.span[1]>a&&e.span[0]<b);
+ items.sort((a,b)=>Number(overlap(b[1]))-Number(overlap(a[1])));
+ items.push(['MISSING',{title:'库中缺少必要证据（含未结束事件）',span:[],summary:''}]);
+ $('groups').innerHTML='<p class="muted">勾选同一答案必需的全部事件。时间重叠的排在前面，仍要核对语义。不同可替代组合请另加一组。</p>'+
+ '<p>第 '+g.length+' 组，已选 '+active.length+' 项</p><div id="choices">'+items.map(([id,e])=>'<label class="event"><input type="checkbox" '+(active.includes(id)?'checked':'')+'> '+esc(e.span.join('– '))+' '+esc(e.title)+'<br><small>'+esc(e.summary)+'</small></label>').join('')+'</div>'+
+ '<button id="plus">另加等价组</button> <button id="reset">清空映射</button>';
+ document.querySelectorAll('#choices input').forEach((el,i)=>el.onchange=()=>{
+  const id=items[i][0];if(el.checked)active.push(id);else active.splice(active.indexOf(id),1);
+  change();const pos=$('choices').scrollTop;groups();$('choices').scrollTop=pos
+ });
+ $('plus').onclick=()=>{if(active.length){g.push([]);change();groups()}};
+ $('reset').onclick=()=>{state.groups=[[]];change();groups()}
+}
+const warn=t=>$('message').textContent=t;
+function check(final){
+ const s=state;
+ if(task.section==='语音')return s.speaker&&s.emotion&&s.transcript?.trim()?'':'请填写角色、语调和转写。';
+ if(task.section==='事件')return s.faithful&&s.belongs?'':'请完成两项判定。';
+ if(!s.question?.trim()||!s.kind||!s.time||!(+s.time>=0&&+s.time<=pack.videos[task.video].end))return '请填写问题、类别并核对提问时刻。';
+ if(['指代','不可答'].includes(s.kind)&&!s.intent)return '请选择主意图。';
+ if(s.kind==='指代'&&!s.history?.trim())return '请补充固定前文。';
+ if(s.kind==='不可答')return s.forbidden?.trim()?'':'请记录缺证原因或禁透内容。';
+ if(!s.points?.trim()||!s.intervals?.trim())return '请补充必答点和证据区间。';
+ const pairs=s.intervals.trim().split(/\s+/);
+ for(const p of pairs){const [a,b]=p.split('-').map(Number);if(!/^\d+(\.\d+)?-\d+(\.\d+)?$/.test(p)||!(a>=0&&a<b&&b<=+s.time))return '请用 起点-终点 格式，证据不得晚于提问。'}
+ if(s.kind==='因果'&&new Set(pairs).size<2)return '因果题至少两处证据。';
+ if(final&&(!s.groups?.length||s.groups.some(g=>!g.length)))return '请先核对事件映射，每组至少选一项。';
+ return ''
+}
+$('save').onclick=()=>{const err=check(true);if(err)return warn(err);state.done=true;persist();progress();
+ if(index<tasks.length-1)show(index+1);else warn('本条已保存，请导出备份。')};
+$('prev').onclick=()=>show(index-1);$('next').onclick=()=>show(index+1);
+function load(){tasks=pack.tasks.filter(t=>t.video===$('videoId').value&&t.section===$('section').value);show(0)}
+$('videoId').onchange=$('section').onchange=load;
+$('export').onclick=()=>{const blob=new Blob([JSON.stringify({version:pack.version,labels},null,2)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='family-labels-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
+ if(d.source==='assistant_demo')return warn('该文件仅用于示例回放，不能覆盖独立人工标注。');
+ if(d.version!==pack.version||!d.labels||Object.keys(d.labels).some(k=>!pack.tasks.some(t=>t.id===k)))throw Error();
+ if(confirm('用这份备份替换页面的全部标注进度？建议先导出当前进度。')){labels=d.labels;persist();load()}}
+ catch{warn('导入失败，请核对版本与 JSON 格式。')}finally{e.target.value=''}};
+load();
+</script></html>

@@ -1,0 +1,213 @@
+{
+  "version": "a659f88a9e752604",
+  "commit": "ff24d3f78a7ad0001a582e1e27b97aba967df3bf",
+  "model": "BAAI/bge-small-zh-v1.5",
+  "model_revision": "7999e1d3359715c523056ef9478215996d62a620",
+  "python": "3.12.11 (main, Jun 29 2025, 16:18:35) [MSC v.1944 64 bit (AMD64)]",
+  "libraries": {
+    "numpy": "2.4.4",
+    "jieba": "0.42.1",
+    "torch": "2.10.0",
+    "transformers": "5.5.1"
+  },
+  "depth": 20,
+  "online_depth": 5,
+  "generated": false,
+  "source_sha256": {
+    "scripts/family_eval.py": "0e2c33030b13ba646cc27333b2aa4de3c591507cfdba1e4ee5c0161c073ca895",
+    "src/agent/retriever.py": "82779c4200ea7a028350a92382f9629f07ab3cc76b6a6d63a709edc726185816",
+    "src/agent/playback.py": "eb37846c7320bd506708f989649939d6244f665cef78c892757c488dbdf8eb52",
+    "src/agent/companion.py": "80916db7733da169b72fd4790cf08a4e7e6370f0cc0e366fc270d180d6363cc9",
+    "src/agent/hierarchy.py": "da1a8f0ad9a342627ae355e42130466b93abf65da267b6c87380e1efbf19b857",
+    "src/agent/video_utils.py": "474b84f7c3ef71ef65d20736fbea4da80050ee0de3bafea8dd6f0b22f3528dec",
+    "src/eval/family/__init__.py": "2e684b594e2db73cbed611d18eff7cce6adead67e400aa735baa836a1bb172cc",
+    "src/eval/family/answers.py": "ec53f392599be0442f3f1c535ec194cf4843b2e1900013a3a9695c572796f41a",
+    "src/eval/family/causal.py": "46a2a8065d6680e2d9ef265f4808691033be94ecdc48dd725ef2dc95a8e97e03",
+    "src/eval/family/compare.py": "c411b90bce396f88bc3317167316993978e26b0b62a50bc52f9898d4a453795d",
+    "src/eval/family/corpus.py": "215ef3fc31db4f980462f98628beceee9a182c50f817ecacbdbd597b407b6d6b",
+    "src/eval/family/focus.py": "450c0390919f11a9b2af2964a668b0012072b6fcf3864d6d471e2d7f4ee0f793",
+    "src/eval/family/labels.py": "0eabef6e42b79330138026a1eec7befda09998448f29602fdc4acd7f96e89f29",
+    "src/eval/family/report.py": "b87689783169863c41c463dfe888bd4ce46178c0ff291bca2d4b74c32d33757a",
+    "src/eval/family/retrieval.py": "638beb18fda1ba97c4aebb83160e9fa43ce0838f3bb06d1cf49771dca017919b"
+  },
+  "inputs": {
+    "家有儿女/第一季/第01集": {
+      "audio.json": "f0ed931f7860dcd52acd5e65414a9e616d43dd73f25f0a4170beae372c78920d",
+      "visual.json": "f01ac2528242829746487b31d77c686806c981286a7e1d84735e68873a0123e7",
+      "stage3_kb.json": "cd9f78e468d22cdb1724eebc1e45cdfa96ad905dfd05fa0eddfbc9e1039d631b"
+    },
+    "家有儿女/第一季/第02集": {
+      "audio.json": "d3b218ef8d1565f5d1d380febe3b2d20f0ff2f3d7a09c4bc7d8bfeedce43fa12",
+      "visual.json": "c16f91ea1ca2fe8c12cc37560a09af89927f9a938f1ceb945919ae6201973934",
+      "stage3_kb.json": "5cd9d661bf0d6523f6d7869a880f9963f94c59e208160bf5d4e2f7d1bc42110e"
+    },
+    "家有儿女/第一季/第03集": {
+      "audio.json": "5d3abc1f49119d19d130623bcb3e79f1a3b7404d623550d31242468968e02dee",
+      "visual.json": "14518e5b51189e6d4c202fe114f02cd361105479d0c1acb67a9214157c127bd7",
+      "stage3_kb.json": "93ad1d7a3972563b0b12de31b9b1c85dc96ca90302b0be106ed4b72ddacb7773"
+    },
+    "家有儿女/第二季/第001集": {
+      "audio.json": "4fd03fd3638be6ae63d26e1e3a05ba748b0956c88b5bb98226de78a8b064169b",
+      "visual.json": "805b70d33236e1e771d9a217a99a47f675c8b6fd55743e20ff4a84c0a9e7b57f",
+      "stage3_kb.json": "d4840b008803e79e88289755e6f3d1914993338148d1a3bed39ed6147ca4380c"
+    }
+  },
+  "runs": [
+    {
+      "path": "experiments/family/runs/20261229_075909_524297_causal",
+      "questions_sha256": "8302c15d470fae260d5c1265c8cc835f6f64f1efa192abe61f3766f1830c4035",
+      "label_sha256": null,
+      "offline_seconds": 61.945,
+      "total": 24,
+      "subset": 24,
+      "valid": 24,
+      "metrics": [
+        {
+          "scope": "全部",
+          "method": "H3",
+          "n": "24",
+          "Recall@1": "0.291667",
+          "All@1": "0",
+          "Recall@3": "0.743056",
+          "All@3": "0.541667",
+          "Recall@5": "0.784722",
+          "All@5": "0.625",
+          "MRR@20": "0.763889",
+          "recall3_sum": "107/6",
+          "all3_count": 13
+        },
+        {
+          "scope": "全部",
+          "method": "P1",
+          "n": "24",
+          "Recall@1": "0.298611",
+          "All@1": "0",
+          "Recall@3": "0.541667",
+          "All@3": "0.208333",
+          "Recall@5": "0.701389",
+          "All@5": "0.5",
+          "MRR@20": "0.751389",
+          "recall3_sum": "13",
+          "all3_count": 5
+        }
+      ]
+    },
+    {
+      "path": "experiments/family/runs/20261229_080013_137815_temporal",
+      "questions_sha256": "3b538d51a351eedf4ab09aa1c41bd231da0a8b38011d907b7b738be2f17307b8",
+      "label_sha256": null,
+      "offline_seconds": 20.119,
+      "total": 42,
+      "subset": 21,
+      "valid": 21,
+      "metrics": [
+        {
+          "scope": "题型/之前改述",
+          "method": "H3",
+          "n": "21",
+          "Recall@1": "0.52381",
+          "All@1": "0.52381",
+          "Recall@3": "0.809524",
+          "All@3": "0.809524",
+          "Recall@5": "0.809524",
+          "All@5": "0.809524",
+          "MRR@20": "0.65873",
+          "recall3_sum": "17",
+          "all3_count": 17
+        },
+        {
+          "scope": "题型/之前改述",
+          "method": "P1",
+          "n": "21",
+          "Recall@1": "0.095238",
+          "All@1": "0.095238",
+          "Recall@3": "0.333333",
+          "All@3": "0.333333",
+          "Recall@5": "0.428571",
+          "All@5": "0.428571",
+          "MRR@20": "0.211905",
+          "recall3_sum": "7",
+          "all3_count": 7
+        }
+      ]
+    },
+    {
+      "path": "experiments/family/runs/20261229_080034_890693_demo",
+      "questions_sha256": "ec826f02a41efd461ef9af20c91d8647831999149baca7a74f102f72b6349da3",
+      "label_sha256": "f7064735b96bffb8f3bcbb07082e55485547cc39eb9740abbc32b0b19f26c618",
+      "offline_seconds": 16.688,
+      "total": 20,
+      "subset": 20,
+      "valid": 18,
+      "metrics": [
+        {
+          "scope": "全部",
+          "method": "H3",
+          "n": "18",
+          "Recall@1": "0.657407",
+          "All@1": "0.5",
+          "Recall@3": "0.87963",
+          "All@3": "0.833333",
+          "Recall@5": "0.907407",
+          "All@5": "0.833333",
+          "MRR@20": "0.9",
+          "recall3_sum": "95/6",
+          "all3_count": 15
+        },
+        {
+          "scope": "全部",
+          "method": "P1",
+          "n": "18",
+          "Recall@1": "0.657407",
+          "All@1": "0.5",
+          "Recall@3": "0.824074",
+          "All@3": "0.777778",
+          "Recall@5": "0.907407",
+          "All@5": "0.833333",
+          "MRR@20": "0.886111",
+          "recall3_sum": "89/6",
+          "all3_count": 14
+        }
+      ]
+    },
+    {
+      "path": "experiments/family/runs/20261229_080053_251493_probe",
+      "questions_sha256": "87952a3738290894bcc936ea80606d5ff3c7b622623eefba9feccdd1d015af0b",
+      "label_sha256": null,
+      "offline_seconds": 28.789,
+      "total": 776,
+      "subset": 776,
+      "valid": 776,
+      "metrics": [
+        {
+          "scope": "全部",
+          "method": "H3",
+          "n": "776",
+          "Recall@1": "0.828608",
+          "All@1": "0.828608",
+          "Recall@3": "0.989691",
+          "All@3": "0.989691",
+          "Recall@5": "0.996134",
+          "All@5": "0.996134",
+          "MRR@20": "0.904897",
+          "recall3_sum": "768",
+          "all3_count": 768
+        },
+        {
+          "scope": "全部",
+          "method": "P1",
+          "n": "776",
+          "Recall@1": "0.563144",
+          "All@1": "0.563144",
+          "Recall@3": "0.751289",
+          "All@3": "0.751289",
+          "Recall@5": "0.809278",
+          "All@5": "0.809278",
+          "MRR@20": "0.660352",
+          "recall3_sum": "583",
+          "all3_count": 583
+        }
+      ]
+    }
+  ]
+}
