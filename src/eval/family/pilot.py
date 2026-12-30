@@ -27,6 +27,10 @@ ENDPOINT = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 MODEL_PARAMS = dict(temperature=0.1, top_p=0.8, max_tokens=320, stream=False,
                     extra_body=dict(enable_thinking=False, enable_search=False))
 PRICES = dict(input_per_million=2, output_per_million=8, currency="CNY")
+MAX_REQUESTS = 66
+BUDGET_CNY = 0.50
+FAILURE_LIMIT = 2
+INPUT_RESERVE = 4096
 logger = get_logger(__name__)
 
 
@@ -147,14 +151,28 @@ def mock_score(folder):
                 for g, v in scores["methods"].items()}
 
 
-def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False):
+def spending(records, reserve):
+    attempts = [a for item in records.values() for a in item["attempts"]]
+    costs = [a["estimated_cny"] for a in attempts]
+    unknown = costs.count(None)
+    known = sum(c for c in costs if c is not None)
+    return dict(requests=len(costs), unpriced_attempts=unknown, known_estimated_cny=known,
+                budget_used_cny=round(known + unknown * reserve, 6))
+
+
+def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False, confirm_remaining=False):
     if mode not in ("dry", "mock", "real") or (faults and mode != "mock"):
         raise ValueError("模式无效，故障注入只允许模拟")
+    if confirm_remaining and (mode != "real" or not resume):
+        raise ValueError("确认剩余请求仅允许真实模式续跑")
     questions, index, payloads = blind_v2.frozen_inputs(**BINDING)
     plan = schedule(questions, index, payloads, seed)
     if len(plan) != 60:
         raise ValueError("冻结批次不是 60 条")
-    manifest = dict(version="EVAL-002A-v1", mode=mode, seed=seed, faults=faults, plan=plan,
+    reserve = cost_cny(INPUT_RESERVE, MODEL_PARAMS["max_tokens"])
+    limits = dict(max_requests=MAX_REQUESTS, budget_cny=BUDGET_CNY, reserve_cny=reserve,
+                  failure_limit=FAILURE_LIMIT, first_stage=3)
+    manifest = dict(version="EVAL-002A-R1", limits=limits, mode=mode, seed=seed, faults=faults, plan=plan,
                     sdk_version=version("openai"), source_sha256={p.name: digest(p) for p in
                         (Path(__file__), Path(blind_v2.__file__))},
                     model=MODEL, params=MODEL_PARAMS, endpoint=ENDPOINT, prices=PRICES,
@@ -175,6 +193,12 @@ def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False):
             atomic(folder/"manifest.json", manifest)
             state = dict(records={})
         records = state["records"]
+        completed = sum("final" in r for r in records.values())
+        if confirm_remaining and completed < 3:
+            raise ValueError("确认剩余请求需真实模式续跑且首题已完成")
+        logger.info("执行前核对 模式=%s 模型=%s 地址=%s 参数=%s seed=%s 限制=%s 已完成=%d/60 "
+                    "用量=%s 本次允许执行至第%d条", mode, MODEL, ENDPOINT, MODEL_PARAMS, seed,
+                    limits, completed, spending(records, reserve), 3 if mode == "real" and not confirm_remaining else 60)
 
         def checkpoint():
             state["digest"] = fingerprint([manifest, records])
@@ -184,21 +208,32 @@ def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False):
         if mode == "dry":
             return dict(mode=mode, validated=len(plan), model_calls=0, characters=manifest["characters"])
         client = None
+        failures = 0
         try:
             for i, spec in enumerate(plan):
                 pid = spec["payload_id"]
-                item = records.setdefault(pid, dict(attempts=[]))
-                if "final" in item:
+                if pid in records and "final" in records[pid]:
+                    item = records[pid]
                     if blind_v2.answer_digest(item["final"]) != item["final"]["answer_sha256"]:
                         raise ValueError("已保存回答摘要不匹配")
+                    failures = 0 if item["final"]["status"] == "ok" else failures + 1
                     continue
+                if mode == "real" and i >= 3 and not confirm_remaining:
+                    return dict(mode=mode, completed=i, paused="等待人工确认", **spending(records, reserve))
+                item = records.setdefault(pid, dict(attempts=[]))
                 attempts = item["attempts"]
                 # 请求可能已送达。中断后保留失败分母，不自动再次付费。
                 if attempts and attempts[-1]["status"] == "pending":
                     attempts[-1]["status"] = "unknown_delivery"
                 while not attempts or (len(attempts) == 1 and attempts[-1]["status"] == "http_429"):
-                    if mode == "real" and client is None:
-                        client = connect_model()
+                    if mode == "real":
+                        used = spending(records, reserve)
+                        if used["requests"] >= MAX_REQUESTS:
+                            raise RuntimeError("请求次数已达上限，停止发送")
+                        if round(used["budget_used_cny"] + reserve, 6) > BUDGET_CNY:
+                            raise RuntimeError("预算不足，停止发送")
+                        if client is None:
+                            client = connect_model()
                     if attempts and mode == "real":
                         time.sleep(2)
                     attempt = dict(number=len(attempts)+1, started=datetime.now(timezone.utc).isoformat(),
@@ -218,9 +253,13 @@ def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False):
                 answer["answer_sha256"] = blind_v2.answer_digest(answer)
                 item["final"] = answer
                 checkpoint()
-                if mode == "real" and last["status"] in {"model_mismatch", "unknown_delivery", "http_400", "http_401",
-                                                         "http_403", "http_404", "http_429"}:
-                    raise RuntimeError("已暂停，检查模型、权限、参数或限流，已记录请求不会重发")
+                if mode == "real":
+                    status = last["status"]
+                    failures = 0 if status == "ok" else failures + 1
+                    if status not in {"ok", "empty", "incomplete"} or failures >= FAILURE_LIMIT:
+                        raise RuntimeError(f"已暂停，状态 {status}，连续失败 {failures} 条，终态不会重发")
+                    if last["estimated_cny"] is None or last["estimated_cny"] > reserve:
+                        raise RuntimeError("费用未知或超过单次预留，已暂停，请核对账单")
         finally:
             if client is not None:
                 client.close()
@@ -246,8 +285,7 @@ def run(folder, *, mode="dry", seed=20261230, resume=False, faults=False):
         if mode == "mock":
             summary.update(simulated_review=mock_score(folder), actual_cny=0, model_calls=0)
         else:
-            summary.update(unpriced_attempts=sum(a["estimated_cny"] is None for a in attempts),
-                           known_estimated_cny=sum(a["estimated_cny"] or 0 for a in attempts),
+            summary.update(**spending(records, reserve),
                            known_input_tokens=sum(a["input_tokens"] or 0 for a in attempts),
                            known_output_tokens=sum(a["output_tokens"] or 0 for a in attempts))
         atomic(folder/"summary.json", summary)
@@ -262,6 +300,7 @@ def main():
     parser.set_defaults(mode="dry")
     parser.add_argument("--seed", type=int, default=20261230)
     parser.add_argument("--simulate-faults", action="store_true")
+    parser.add_argument("--confirm-remaining", action="store_true", help="核对首题后授权继续剩余载荷")
     parser.add_argument("--resume", type=Path, help="已有同模式目录")
     args = parser.parse_args()
     root = WORK/"runs"
@@ -273,7 +312,8 @@ def main():
                         or not (folder/"checkpoint.json").is_file()):
         parser.error("续跑目录不匹配或无检查点")
     logger.info("实验目录 %s", folder)
-    result = run(folder, mode=args.mode, seed=args.seed, faults=args.simulate_faults, resume=bool(args.resume))
+    result = run(folder, mode=args.mode, seed=args.seed, faults=args.simulate_faults, resume=bool(args.resume),
+                 confirm_remaining=args.confirm_remaining)
     logger.info("预实验结果 %s", result)
 
 

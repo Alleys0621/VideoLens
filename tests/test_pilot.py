@@ -137,3 +137,97 @@ def test_single_retry_with_stub(inputs, tmp_path, monkeypatch):
     assert len(calls) == 2
     records = read(tmp_path/"stub/checkpoint.json")["records"]
     assert len(records) == 1 and next(iter(records.values()))["final"]["status"] == "http_429"
+
+
+@pytest.fixture
+def transport(monkeypatch):
+    import httpx
+    import openai
+    stub = Obj(queue=[], calls=[])
+
+    def create(**kw):
+        stub.calls.append(kw["messages"])
+        kind = stub.queue.pop(0) if stub.queue else "ok"
+        req = httpx.Request("POST", "https://example.invalid/")
+        if isinstance(kind, int):
+            raise openai.APIStatusError("模拟", response=httpx.Response(kind, request=req), body=None)
+        if kind == "timeout":
+            raise openai.APITimeoutError(request=req)
+        msg = Obj(content="" if kind == "empty" else "模拟")
+        choice = Obj(message=msg, finish_reason="length" if kind == "incomplete" else "stop")
+        usage = None if kind == "unknown" else Obj(prompt_tokens=100, completion_tokens=50)
+        return Obj(id="fake", model=pilot.MODEL, choices=[choice], usage=usage)
+
+    client = client_with(create)
+    client.close = lambda: None
+    monkeypatch.setattr(pilot, "connect_model", lambda: client)
+    monkeypatch.setattr(pilot.time, "sleep", lambda n: None)
+    return stub
+
+
+@pytest.mark.parametrize("kind,count,status", [(503, 1, "http_503"), (500, 1, "http_500"),
+                                               ("timeout", 1, "unknown_delivery"), ("empty", 2, "empty"),
+                                               ("incomplete", 2, "incomplete"), (429, 2, "http_429")])
+def test_stop_and_recover(inputs, transport, tmp_path, kind, count, status):
+    folder = tmp_path/"case"
+    transport.queue = [kind]*60
+    with pytest.raises(RuntimeError, match=status):
+        pilot.run(folder, mode="real")
+    assert len(transport.calls) == count
+    transport.queue.clear()
+    first = pilot.run(folder, mode="real", resume=True)
+    assert first["completed"] == 3
+    result = pilot.run(folder, mode="real", resume=True, confirm_remaining=True)
+    failed = 1 if kind == 429 else count
+    assert result["statuses"] == {"ok": 60-failed, status: failed}
+    key = read(folder/"blind/private_key.json")
+    assert len(key) == 60 and sum(x["failed"] for x in key.values()) == failed
+    assert len(transport.calls) == 60 + int(kind == 429)
+
+
+def test_first_question_and_no_replay(inputs, transport, tmp_path):
+    folder = tmp_path/"real"
+    with pytest.raises(ValueError):
+        pilot.run(folder, mode="real", confirm_remaining=True)
+    first = pilot.run(folder, mode="real")
+    assert first["completed"] == 3 and len(transport.calls) == 3
+    assert not (folder/"blind").exists()
+    assert pilot.run(folder, mode="real", resume=True) == first
+    assert len(transport.calls) == 3
+    opts = dict(mode="real", resume=True, confirm_remaining=True)
+    result = pilot.run(folder, **opts)
+    assert result["statuses"] == {"ok": 60} and result["requests"] == 60
+    assert pilot.run(folder, **opts) == result and len(transport.calls) == 60
+    plan = read(folder/"manifest.json")["plan"]
+    assert len({s["qid"] for s in plan[:3]}) == 1 and {s["method"] for s in plan[:3]} == set("ABC")
+    assert [x["payload_id"] for x in read(folder/"answers.json")] == [s["payload_id"] for s in plan]
+
+
+@pytest.mark.parametrize("limit,kind,reason", [("MAX_REQUESTS", 429, "请求次数"),
+                                               ("BUDGET_CNY", "unknown", "费用未知")])
+def test_limits_across_resume(inputs, transport, tmp_path, monkeypatch, limit, kind, reason):
+    monkeypatch.setattr(pilot, limit, 1 if limit == "MAX_REQUESTS" else 0.015)
+    transport.queue = [kind]
+    folder = tmp_path/"limits"
+    with pytest.raises(RuntimeError, match=reason):
+        pilot.run(folder, mode="real")
+    with pytest.raises(RuntimeError, match="请求次数|预算不足"):
+        pilot.run(folder, mode="real", resume=True)
+    assert len(transport.calls) == 1
+
+
+def test_retry_then_success(inputs, transport, tmp_path):
+    transport.queue = [429, "ok", "empty", "ok"]
+    result = pilot.run(tmp_path/"case", mode="real")
+    assert result["requests"] == 4 and result["unpriced_attempts"] == 1
+    assert result["budget_used_cny"] > result["known_estimated_cny"]
+
+
+def test_known_cost_and_premature_confirmation(inputs, transport, tmp_path, monkeypatch):
+    monkeypatch.setattr(pilot, "BUDGET_CNY", 0.011)
+    folder = tmp_path/"paid"
+    with pytest.raises(RuntimeError, match="预算不足"):
+        pilot.run(folder, mode="real")
+    with pytest.raises(ValueError, match="首题"):
+        pilot.run(folder, mode="real", resume=True, confirm_remaining=True)
+    assert len(transport.calls) == 1
