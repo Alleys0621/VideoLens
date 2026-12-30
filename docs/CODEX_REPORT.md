@@ -2,6 +2,90 @@
 
 按任务倒序维护。每条记录保留当时的代码基线、验证范围和未完成项。协作规则见 [AGENTS.md](../AGENTS.md)。本地工作区的变更只有推送到对应分支后才可由 GitHub 读取。
 
+## 2026-12-30 · EVAL-002A 游离动作审计与冻结回答预实验
+
+**状态**　master，起始 HEAD `585f0f13523c806afddc9b338623561e5cb3398a`，与审查基线一致，起始暂存区和工作区均干净。本地开发、审计及离线验证完成，等待审查。已获本地提交授权，未推送。未请求真实回答服务，未下载模型、重建知识库、调权或回写历史实验与标签。
+
+### 1. 需求和目标
+
+独立统计四集未被事件引用的动作，定位缺失环节与检索影响。基于 EVAL-001B natural 冻结输入，验证 20 题 × A/B/C 三组的执行、异常恢复、匿名导出与评分链路。仅使用开发材料，不给出 M10/M11/M13 成绩。
+
+### 2. 技术方案及原因
+
+- 对每集独立构建动作到事件的反向引用表，检查无效、重复、遗漏、可见时间、相邻事件与语音窗口。以中间结果、日志及合成 P2 漏项复现区分直接证据与推测。详见[逐条审计和三种处理方案](evaluation/eval_002a.md)。
+- 保留 R1 的 frozen_inputs、answer_digest、export 和 score。固定源目录 `experiments/family/runs/20261230_034117_893104_ablation/` 的 manifest SHA-256 为 `ad0f6b121ecf83a18ddf043efeead58a62f8b5b2c7fbd25a75c660a39cfaf8cc`，核对原始标签、数据版本、四集输入、natural.index 与 natural.payloads。调用前检查逐条摘要、唯一载荷和统一系统指令，盲评导出再次核对原始评分依据。
+- 项目文本客户端 QwenTextClient.generate 仅返回文本。复用其底层 OpenAI 兼容客户端以取得 usage、响应版本和结束原因，关闭 SDK 自动重试。只传入冻结的 system、user 原文。无检索、重排、提示词重写、画像、长期记忆、跨题状态、工具或搜索。R1 导出时重构文本只用于一致性断言。
+
+### 3. 文件变化
+
+- 新增 [orphan_audit.py](../src/eval/family/orphan_audit.py) 进行只读归属核验，新增 [pilot.py](../src/eval/family/pilot.py) 提供独立命令、调度、执行、恢复与盲评导出。
+- 新增 [test_orphan_audit.py](../tests/test_orphan_audit.py) 复现聚合遗漏，新增 [test_pilot.py](../tests/test_pilot.py) 覆盖冻结输入、平衡调度、互斥、重试、恢复和响应记录。
+- 新增 [eval_002a.md](evaluation/eval_002a.md) 保存 23 条脱敏清单、Q06 与方案比较。修改 `docs/CODEX_REPORT.md` 追加本条。无删除。原始运行产物仅保留在本机忽略目录。
+
+### 4. 核心逻辑
+
+- 默认 dry-run。独立随机源按 seed 洗牌题序，每题连续执行三个独立请求，按六种排列分块轮换。20 题下各排列出现 3 或 4 次，各组在每个位置出现 6 或 7 次。相同文本的不同方法仍各保留一行。
+- 真实模式要求完整 `--real`，固定单一目录，SQLite 写锁排斥并发。manifest 记录 SDK、执行器与盲评源码摘要、模型、价格、参数和顺序。检查点原子替换，按载荷记录尝试时间、状态、延迟、回传模型、响应 ID、输入输出 token 和估算金额。未知值留空，实际账单需服务方核对。
+- 请求前写 pending，限流 429 等待 2 秒后最多再试一次，其他错误不自动重试。超时或待发送状态下中断，恢复记 unknown_delivery，保留失败分母。模型不符、权限错误、参数错误、持续限流或送达不明会暂停真实批次。空返回或未正常结束标失败。续跑对比 manifest 和检查点摘要，跳过已有终态，包括失败项。
+- 全批导出 answers.json、summary.json 和 blind/。quality.csv 与 citations.csv 分别用于质量和引用核验，private_key.json、private_binding.json 仅管理员保管。模拟评分只在临时副本回填统一拒答并验证分母，原始盲评表留空。模拟不检验事实回答质量。
+
+### 5. 实际执行的命令
+
+项目根目录 PowerShell，使用已有虚拟环境。故障续跑对同一目录执行两次，复现时把目录换成本次命令输出的新目录。
+
+~~~powershell
+.venv\Scripts\python.exe -m src.eval.family.orphan_audit
+.venv\Scripts\python.exe -m src.eval.family.pilot --dry-run
+.venv\Scripts\python.exe -m src.eval.family.pilot --mock
+.venv\Scripts\python.exe -m src.eval.family.pilot --mock --simulate-faults
+.venv\Scripts\python.exe -m src.eval.family.pilot --mock --simulate-faults --resume experiments/family/runs/20261230_154716_219743_pilot_mock
+.venv\Scripts\python.exe -m pytest -q tests/test_pilot.py tests/test_orphan_audit.py --tb=short
+.venv\Scripts\python.exe -m pytest -q tests --tb=short
+git diff --check
+git status --short --branch
+~~~
+
+另用虚拟环境 Python 通过标准输入复核反向引用、Timeline 和 HistoryIndex、原始清单输出摘要、模拟回答摘要与映射行数、审计表 ID/时间/邻居，并逐条查看已有关键帧。没有运行旧版 --generate 或任何真实模型请求。
+
+### 6. 结果和关键输出
+
+- 四集共 238 个事件、1193 条动作，1170 条被引用，23 条游离（1.93%）。按集依次为 10/282、3/296、2/291、8/324。无失效或重复动作引用。按默认八条一批推算，15/151 批涉及遗漏，17/23 在前两位，未见整批缺失。20/23 被预测为路人。三集已有中间产物与最终动作、事件完全一致。S1E01 无中间文件。
+- 23 条均无法经当前事件成员路径直接召回。至集末，旧 Q1 平铺窗口保留 23/23 条语音，实际排名未测。S2E001 Q06 的 a0263 位于同批 e029 两个成员之间，619.300–623.411 秒的语音与字幕支持未打折，人物身份待核。其引用在 P2 中间产物已缺失，冻结三组还都缺 e029。单独改善事件召回无法恢复这条原始动作。
+- 本机 `experiments/family/runs/` 下的最终验收目录如下。复核历史清单列出的全部输出摘要、执行器源码摘要，两次模拟各 60 条输入摘要、回答摘要与匿名映射数量一致。冻结两段文本合计 33158 字符，不等于计费 token。
+
+| 目录 | 本轮结果 |
+|---|---|
+| `20261230_154224_827127_orphans` | actions.csv 23 行，summary.json 四集，文档逐行核对通过 |
+| `20261230_154712_365830_pilot_dry` | 校验 60 条，未生成回答 |
+| `20261230_154713_077903_pilot_mock` | 60 次模拟，60 条成功，A/B/C 各 20 条，每组 18 可答、2 不可答 |
+| `20261230_154716_219743_pilot_mock` | 429 后成功、400 失败、第三条 pending 中断。恢复后 61 次模拟尝试，58 成功，B 组送达不明 1，C 组 400 失败 1。三组仍各 20 条。再次恢复未新增尝试 |
+
+本轮真实模型调用 0，实际回答费用 0 元。最终专项 10 passed（4.20 秒），全量 152 passed（12.06 秒），无失败、跳过。2 条警告均由 test_legacy_cut 触发，涉及 jieba 引入 pkg_resources 及 pyannote 的 declare_namespace 弃用，未阻断验证。git diff --check 通过，另核对未跟踪文件空白与新增文档相对链接。
+
+### 7. 问题与解决方式
+
+合成测试确认 P2 接受仅引用首尾的三动作输入结果，缺少输入覆盖校验。本轮只新增检测。首次专项 9 通过、1 失败，测试替身只收关键字参数，和 R1 导出内部的位置参数调用不兼容。修正替身签名后通过。另以本地替身验证模型回传不符、长度截断、超时、持续 429、并发锁、载荷和检查点修改、续跑种子变化及重复执行保护。
+
+### 8. 尚未解决的问题
+
+未保存原始 P2 响应，无法确认模型生成与修复解析各自责任。关键帧不能替代逐句原声核验。真实账号的快照权限、参数接受情况、服务回传版本、用量和账单尚未验证。目录锁无法跨机器或在删除运行目录后防重。请求中断可能已计费，须先查服务端记录。不要移动、清空或复制真实执行目录后重复启动。
+
+### 9. 影响范围
+
+仅新增离线入口及测试，不改变建库、在线陪看、检索权重、Q0–Q3、R1 评分接口和已冻结输入。完整模拟依赖本地四集产物和 R1 源目录。GitHub 仅能在同步后看到代码、测试和脱敏报告，无法仅凭仓库重放本机 60 条真实开发输入。
+
+### 10. 后续建议与真实命令（本轮未执行）
+
+1. 保持历史基线冻结。先审查 a0263 的原声与说话人，再考虑独立版本的建库覆盖约束。真实回答预实验沿用当前输入，避免混入建库修复。
+2. 项目配置有 Plus 和 [Flash](https://help.aliyun.com/zh/model-studio/qwen3-7-flash) 文本选项。本轮选用[百炼北京 Qwen3.7-Plus 快照](https://help.aliyun.com/zh/model-studio/qwen3-7-plus) `qwen3.7-plus-2026-05-26`，不做自动替换。OpenAI SDK 2.31.0。按[兼容接口文档](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)与本地签名，三组统一 temperature=0.1、top_p=0.8、seed=20261230、max_tokens=320、stream=false、enable_thinking=false、enable_search=false，超时 60 秒。种子能固定本地顺序，服务输出仍可能不同。
+3. 依据[北京快照计价](https://help.aliyun.com/zh/model-studio/qwen3-7-plus)，单次输入不超过 256k，未计缓存折扣时每百万输入/输出 token 分别 2/8 元。估算为 `(2 × 总输入 + 8 × 总输出) / 1000000` 元。若每条 600 入、150 出，60 条约 0.144 元。若每条 1000 入、320 出，约 0.2736 元。后一情景若每条均发生两次等量计费，约 0.5472 元。这些是假设情景，不能当作账单或硬上限。核对单价、权限、就绪凭据和外发许可后再启动。
+4. 以下第一条只用于获得授权后的首次真实执行。第二条仅在核查暂停原因后续跑同一目录，不能用于重试终态失败项。完成后按 R1 双表人工盲评，隔离方法映射并单列失败率。
+
+~~~powershell
+.venv\Scripts\python.exe -m src.eval.family.pilot --real --seed 20261230
+.venv\Scripts\python.exe -m src.eval.family.pilot --real --seed 20261230 --resume experiments/family/runs/EVAL-002A_real_ad0f6b121ecf83a1
+~~~
+
 ## 2026-12-30 · EVAL-001B-R1 盲评绑定与自然条件证据复核
 
 **状态**　master，起始 HEAD `ce7ee783c9612fd24ac0adac2793ac6ed61e1134`，与审查基线一致，开始时暂存区、工作区均干净。本轮已在本地实现并离线验证。未调用回答服务、下载模型、调权、建库或改写历史文件。
