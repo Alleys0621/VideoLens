@@ -1,11 +1,13 @@
 """盲评 v2 合成导出、回填和评分闭环。"""
 import csv
+from copy import deepcopy
 
 import pytest
 
 from src.eval.family import blind_v2 as v2
 from src.eval.family.answers import score
-from src.eval.family.corpus import csv_out, read, save
+from src.eval.family.corpus import csv_out, digest, read, save
+from src.eval.family.pair_preview import _messages
 
 
 def test_original_refusal_false_positive(tmp_path):
@@ -66,20 +68,53 @@ def test_invalid(patch):
         evaluate(quality(**patch), {"1": claim()})
 
 
-def test_roundtrip(tmp_path):
-    folder = tmp_path/"blind"
-    questions, index, payloads, answers = [], [], {}, []
+@pytest.fixture
+def frozen(tmp_path, monkeypatch):
+    source = tmp_path/"run"
+    source.mkdir()
+    labels = tmp_path/"labels.json"
+    data = {}
+    tasks = []
+    pack = dict(version="v1", videos={"v": dict(end=10, events={"e": dict(span=[1, 3])})}, tasks=tasks)
+    monkeypatch.setattr(v2, "load_episodes", lambda: {})
+    monkeypatch.setattr(v2, "make_pack", lambda episodes: pack)
     for i in range(3):
-        row = dict(qid=str(i), video_id="v", time_s=3)
-        questions.append(dict(**row, answerable=i != 1, question="问题", points="要点", forbidden="禁透"))
+        tasks.append(dict(id=str(i), video="v", section="问答"))
+        data[str(i)] = dict(done=True, kind="不可答" if i == 1 else "事实", intent="事实",
+                            time=3, question=f"问题{i}", history="上文", points="要点", forbidden="禁透",
+                            groups=[["e"]], intervals="1-3")
+    save(labels, dict(labels=data, version="v1"))
+    questions, _, _ = v2.parse_labels(pack, labels)
+    index, payloads, answers = [], {}, []
+    for i, q in enumerate(questions):
+        row = dict(qid=str(i), video_id="v", time_s=3.)
         for g in "ABC":
             pid = f"{len(answers):04}"
-            payloads[pid] = dict(system="模拟", user=str(i))
-            row[g] = dict(payload_id=pid, input_sha256=v2.fingerprint(payloads[pid]))
-            answers.append(dict(**row[g], status="ok" if i < 2 else "timeout",
+            payloads[pid] = _messages(q, "材料")
+            row[g] = dict(payload_id=pid, input_sha256=v2.fingerprint(payloads[pid]), evidence_chars=2)
+            answers.append(dict(**row[g], qid=q["qid"], method=g, condition="natural",
+                                status="ok" if i < 2 else "timeout",
                                 answer=["回答 [1–3秒]", "证据不足", ""][i]))
         index.append(row)
-    v2.export(folder, questions, answers, index, payloads)
+    outputs = {}
+    for c in ("natural", "800"):
+        for name, values in [("index", index), ("payloads", payloads)]:
+            file = source/f"{c}.{name}.json"
+            save(file, values)
+            outputs[file.name] = digest(file)
+    save(source/"manifest.json", dict(mode="ablation-v1", output_sha256=outputs,
+                                     historical=dict(version="v1", inputs={}, label_sha256=digest(labels))))
+    sha = digest(source/"manifest.json")
+    for a in answers:
+        a["manifest_sha256"] = sha
+        a["answer_sha256"] = v2.answer_digest(a)
+    return dict(questions=questions, answers=answers, index=index, payloads=payloads,
+                source=source, labels=labels, condition="natural", manifest_sha256=sha)
+
+
+def test_roundtrip(tmp_path, frozen):
+    folder = tmp_path/"blind"
+    v2.export(folder, **frozen)
     key = read(folder/"private_key.json")
     path = folder/"quality.csv"
     with path.open(encoding="utf-8-sig", newline="") as f:
@@ -105,9 +140,100 @@ def test_roundtrip(tmp_path):
         csv_out(path, bad)
         with pytest.raises(ValueError):
             v2.score(folder)
-    answers[0]["input_sha256"] = "bad"
+    frozen["answers"][0]["input_sha256"] = "bad"
     with pytest.raises(ValueError):
-        v2.export(tmp_path/"other", questions, answers, index, payloads)
+        v2.export(tmp_path/"other", **frozen)
+
+
+@pytest.mark.parametrize("field", ["question", "history", "answerable", "points", "forbidden",
+                                   "gold", "intervals", "qid", "video_id", "time_s"])
+def test_substituted_reference(tmp_path, frozen, field):
+    frozen["questions"][0][field] = False if field == "answerable" else "已替换"
+    with pytest.raises(ValueError, match="评分依据"):
+        v2.export(tmp_path/"bad", **frozen)
+    assert not (tmp_path/"bad").exists()
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "labels.json", "natural.index.json", "natural.payloads.json"])
+def test_changed_file(tmp_path, frozen, name):
+    file = frozen["labels"] if name == "labels.json" else frozen["source"]/name
+    file.write_bytes(file.read_bytes()+b" ")
+    with pytest.raises(ValueError):
+        v2.export(tmp_path/"bad", **frozen)
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "qid", "method", "condition", "input_sha256",
+                                  "manifest_sha256", "answer", "status", "answer_sha256", "swap",
+                                  "budget", "no_source", "index", "payloads"])
+def test_wrong_batch(tmp_path, frozen, case):
+    answers = frozen["answers"]
+    first = answers[0]
+    if case == "missing":
+        answers.pop()
+    elif case == "duplicate":
+        answers[1] = deepcopy(first)
+    elif case == "swap":
+        first["payload_id"], answers[1]["payload_id"] = answers[1]["payload_id"], first["payload_id"]
+        for a in answers[:2]:
+            a["answer_sha256"] = v2.answer_digest(a)
+    elif case == "budget":
+        frozen["condition"] = "800"
+    elif case == "no_source":
+        del frozen["source"]
+    elif case == "index":
+        frozen["index"][0]["qid"] = "1"
+    elif case == "payloads":
+        frozen["payloads"]["0000"]["user"] = "替换"
+    else:
+        first[case] = "替换"
+        if case in ("qid", "method", "condition", "input_sha256", "manifest_sha256"):
+            first["answer_sha256"] = v2.answer_digest(first)
+    with pytest.raises(ValueError):
+        v2.export(tmp_path/"bad", **frozen)
+
+
+def test_denominator_receipt(tmp_path, frozen):
+    folder = tmp_path/"blind"
+    v2.export(folder, **frozen)
+    key = read(folder/"private_key.json")
+    row = next(iter(key.values()))
+    row["answerable"] = not row["answerable"]
+    save(folder/"private_key.json", key)
+    with pytest.raises(ValueError, match="绑定"):
+        v2.score(folder)
+
+
+def test_inconsistent_frozen_question(tmp_path, frozen):
+    q = frozen["questions"][0]
+    q["question"] = "标签和载荷不再匹配"
+    labels = read(frozen["labels"])
+    labels["labels"]["0"]["question"] = q["question"]
+    save(frozen["labels"], labels)
+    path = frozen["source"]/"manifest.json"
+    manifest = read(path)
+    manifest["historical"]["label_sha256"] = digest(frozen["labels"])
+    save(path, manifest)
+    frozen["manifest_sha256"] = digest(path)
+    for a in frozen["answers"]:
+        a["manifest_sha256"] = frozen["manifest_sha256"]
+        a["answer_sha256"] = v2.answer_digest(a)
+    with pytest.raises(ValueError, match="题干"):
+        v2.export(tmp_path/"bad", **frozen)
+
+
+def test_missing_receipt(tmp_path, frozen):
+    folder = tmp_path/"blind"
+    v2.export(folder, **frozen)
+    (folder/"private_binding.json").unlink()
+    with pytest.raises(ValueError, match="绑定"):
+        v2.score(folder)
+
+
+def test_legacy_score_folder(tmp_path):
+    save(tmp_path/"private_key.json", {"V00001": dict(method="A", answerable=True, failed=True, fixed={})})
+    csv_out(tmp_path/"quality.csv", [dict(code="V00001", **dict.fromkeys(quality(), ""))])
+    csv_out(tmp_path/"citations.csv", [dict.fromkeys(v2.CLAIM, "")])
+    assert v2.score(tmp_path)["methods"]["A"]["failure"]["value"] == 1
 
 
 def test_missing_claim_and_invalid_fields():

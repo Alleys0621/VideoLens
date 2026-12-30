@@ -6,46 +6,110 @@ import secrets
 from collections import defaultdict
 from pathlib import Path
 
-from .ablation import fingerprint
-from .corpus import csv_out, read, save
+from .ablation import CONDITIONS, fingerprint
+from .corpus import csv_out, digest, load_episodes, read, save
+from .labels import make_pack, parse_labels
+from .pair_preview import _messages
 
 FLAGS = ("supported", "spoiler", "refused", "refusal_valid", "fabrication")
 CHECKS = ("cited", "exists", "locatable", "entails")
 CLAIM = ("code", "number", "claim", "source_video", "begin_s", "end_s", *CHECKS, "reason")
 
 
-def export(folder, questions, answers, index, payloads):
+def frozen_inputs(source, labels, condition, manifest_sha256):
+    """从独立登记的清单摘要追溯标签和同一条件的两个文件。"""
+    if condition not in CONDITIONS or not source or not labels or not manifest_sha256:
+        raise ValueError("需要冻结目录、标签、预算条件及预先登记的清单摘要")
+    path = Path(source)/"manifest.json"
+    labels = Path(labels)
+    if digest(path) != manifest_sha256:
+        raise ValueError("冻结清单摘要不符")
+    manifest = read(path)
+    if manifest.get("mode") != "ablation-v1" or digest(path) != manifest_sha256:
+        raise ValueError("消融清单不匹配")
+    history = manifest["historical"]
+    if digest(labels) != history["label_sha256"]:
+        raise ValueError("原始标签摘要不符")
+    episodes = load_episodes()
+    pack = make_pack(episodes)
+    if (pack["version"] != history["version"]
+            or {k: ep.files for k, ep in episodes.items()} != history["inputs"]):
+        raise ValueError("知识库与冻结版本不符")
+    questions, _, _ = parse_labels(pack, labels)
+    if digest(labels) != history["label_sha256"]:
+        raise ValueError("读取期间标签发生变化")
+
+    def verified(kind):
+        file = path.parent/f"{condition}.{kind}.json"
+        expected = manifest["output_sha256"].get(file.name)
+        if not expected or digest(file) != expected:
+            raise ValueError(f"冻结文件不匹配 {file.name}")
+        data = read(file)
+        if digest(file) != expected:
+            raise ValueError(f"读取期间文件发生变化 {file.name}")
+        return data
+
+    return questions, verified("index"), verified("payloads")
+
+
+def answer_digest(answer):
+    """在取得回答时固定来源、正文和调用状态，失败记录同样封存。"""
+    fields = ("manifest_sha256", "condition", "qid", "method", "payload_id",
+              "input_sha256", "status", "answer")
+    if (any(not isinstance(answer.get(k), str) or not answer[k].strip() for k in fields[:-1])
+            or "answer" not in answer or not isinstance(answer["answer"], (str, type(None)))):
+        raise ValueError("回答缺少来源、状态或正文")
+    return fingerprint({k: answer[k] for k in fields})
+
+
+def export(folder, questions, answers, index, payloads, *, source=None, labels=None,
+           condition=None, manifest_sha256=None):
     """将匿名质量表与逐结论核验表分开，映射只交给评测管理员。"""
+    frozen = frozen_inputs(source, labels, condition, manifest_sha256)
+    if fingerprint((questions, index, payloads)) != fingerprint(frozen):
+        raise ValueError("题目、评分依据、索引或载荷偏离冻结批次")
+    questions, index, payloads = frozen
+    answers = [dict(a) for a in answers]
     refs = {q["qid"]: q for q in questions}
     expected = {r[g]["payload_id"]: (r, g) for r in index for g in "ABC"}
-    ids = [a["payload_id"] for a in answers]
+    ids = [a.get("payload_id") for a in answers]
     if (len(refs) != len(questions) or len(index) != len(refs) or {r["qid"] for r in index} != refs.keys()
             or not index or len(expected) != 3*len(index) or len(ids) != len(expected)
             or set(ids) != expected.keys() or set(ids) != payloads.keys()):
         raise ValueError("输入编号或题号重复、缺失或不匹配")
     sheet, key = [], {}
-    shuffled = list(answers)
-    secrets.SystemRandom().shuffle(shuffled)
-    for i, answer in enumerate(shuffled, 1):
+    secrets.SystemRandom().shuffle(answers)
+    batch = secrets.token_hex(6)
+    for i, answer in enumerate(answers, 1):
         pid = answer["payload_id"]
         row, method = expected[pid]
         q = refs[row["qid"]]
         sha = fingerprint(payloads[pid])
-        if (answer["input_sha256"] != sha or row[method]["input_sha256"] != sha
+        if (answer_digest(answer) != answer.get("answer_sha256")
+                or answer["manifest_sha256"] != manifest_sha256 or answer["condition"] != condition
+                or answer["qid"] != row["qid"] or answer["method"] != method
+                or answer["input_sha256"] != sha or row[method]["input_sha256"] != sha
                 or q["video_id"] != row["video_id"] or q["time_s"] != row["time_s"]
                 or type(q["answerable"]) is not bool):
-            raise ValueError("载荷哈希或题目进度不匹配")
-        code = f"V{i:05}"
+            raise ValueError("回答、预算、载荷或题目进度不匹配")
+        public = dict(q, history=q.get("history", "").strip())
+        evidence = payloads[pid]["user"].partition("可见材料：")[2][:row[method]["evidence_chars"]]
+        if len(evidence) != row[method]["evidence_chars"] or payloads[pid] != _messages(public, evidence):
+            raise ValueError("载荷与冻结题干或历史不一致")
+        code = f"R1-{batch}-{i:05}"
         failed = answer["status"] != "ok" or not (answer.get("answer") or "").strip()
         fixed = dict(code=code, video=q["video_id"], time_s=q["time_s"], history=q.get("history", ""),
                      question=q["question"], points=q["points"], forbidden=q["forbidden"],
                      answer="[调用失败]" if failed else answer["answer"])
         key[code] = dict(qid=q["qid"], method=method, answerable=q["answerable"], failed=failed,
                          input_sha256=sha, video=q["video_id"], time_s=q["time_s"],
+                         payload_id=pid, answer_sha256=answer["answer_sha256"], reference_sha256=fingerprint(q),
                          fixed={k: str(v) for k, v in fixed.items()})
         sheet.append(dict(**fixed, grade="", **dict.fromkeys(FLAGS, ""), claim_count="", reason=""))
     folder.mkdir(parents=True, exist_ok=False)
     save(folder/"private_key.json", key)
+    save(folder/"private_binding.json", dict(manifest_sha256=manifest_sha256, condition=condition,
+                                            binding_sha256=fingerprint([manifest_sha256, condition, key])))
     csv_out(folder/"quality.csv", sheet)
     csv_out(folder/"citations.csv", [dict.fromkeys(CLAIM, "")])
 
@@ -114,6 +178,12 @@ def evaluate(r, item, claims):
 
 def score(folder):
     key = read(folder/"private_key.json")
+    binding = folder/"private_binding.json"
+    if binding.exists() or any(code.startswith("R1-") for code in key):
+        receipt = read(binding) if binding.is_file() else {}
+        expected = fingerprint([receipt.get("manifest_sha256"), receipt.get("condition"), key])
+        if receipt.get("binding_sha256") != expected:
+            raise ValueError("盲评映射缺失绑定或被修改")
     rows = list(_read(folder/"quality.csv", ("code", "grade", "claim_count", "reason", *FLAGS)))
     if not key or len(key) != len(rows) or {r["code"] for r in rows} != key.keys():
         raise ValueError("盲评编号重复或缺失")

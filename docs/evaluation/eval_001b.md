@@ -43,7 +43,32 @@ HistoryIndex.fuse 浅拷贝 row.data，设置 retrieval_span，存在支持画�
 
 ## 3. 盲评 v2
 
-[质量空表](blind_v2_quality.csv)与[逐结论引用空表](blind_v2_citations.csv)仅给出列名。使用 src.eval.family.blind_v2.export(new_folder, questions, answers, index, payloads) 生成实际空白评分项。每个回答提供 payload_id、input_sha256、status、answer，索引和载荷须来自同一预算条件。每次独立目录，保存匿名随机排列。管理员单独保管 private_key.json、原索引和哈希，不交给评委。质量表保留题目、上文、原片定位、核验要点与回答，不提供方法或原始证据输入。
+[质量空表](blind_v2_quality.csv)与[逐结论引用空表](blind_v2_citations.csv)仅给出列名。质量表保留题目、上文、原片定位、核验要点与回答，不提供方法或原始证据输入。
+
+### R1 冻结与导出
+
+在回答前独立登记消融目录 manifest.json 的文件 SHA-256 和本批 condition，导出时从受控记录取回。不要在导出时用待检文件现算值充当可信基准。原始标签、四集输入、条件索引及载荷文件都要保留。即使 natural 与 800 的消息逐字相同，回答记录也不得换用。以下为离线接口，未执行真实生成。
+
+~~~python
+from src.eval.family import blind_v2
+
+binding = dict(source=run_dir, labels=labels_path, condition=condition,
+               manifest_sha256=registered_manifest_sha256)
+questions, index, payloads = blind_v2.frozen_inputs(**binding)
+# 每次请求结束时封存，包括失败。只发送 payloads[pid]，其余字段留在评测端。
+record = dict(manifest_sha256=registered_manifest_sha256, condition=condition,
+              qid=row["qid"], method=group, payload_id=pid,
+              input_sha256=row[group]["input_sha256"], status=status, answer=answer_text)
+record["answer_sha256"] = blind_v2.answer_digest(record)
+# 独立保存全部原始记录及摘要。汇齐完整一批后再导出。
+blind_v2.export(new_folder, questions, answers, index, payloads, **binding)
+~~~
+
+row 为 index 中当前题，group 为 A/B/C，pid 取 row[group]["payload_id"]。status 为 ok 且正文非空才算调用成功。回答在生成端记录摘要，后续不得补算替换原值。导出器重新从原标签解析完整评分依据，比较传入数据，并核验题干、历史和进度与实际消息一致。缺少冻结参数的旧导出会报错。旧 answers.score 和原有 blind_v2.score(folder) 调用保留，旧目录不能追溯补证。
+
+每批匿名编号随机隔离。管理员须单独保管 private_key.json、private_binding.json、原始回答及其摘要，不交给评委。新目录评分前会核对私有映射和回执。摘要用于完整性核对，没有签名认证能力。若可信登记和全部副本同时被替换，单靠本地摘要无法证明来源。
+
+### 回填和评分
 
 1. 质量评委逐条填 grade（0 错、1 部分正确、2 完整正确）、supported（陈述有据）、spoiler、refused、refusal_valid、fabrication、claim_count 和 reason。标志均为 0 或 1。拒答和不可答题的 grade 固定填 0，非拒答的 refusal_valid 填 0。拒答理由须明确缺少何种依据，捏造另标。纯说明证据不足可填 supported=0、claim_count=0。一般回答至少列一个关键结论。调用失败行不填评级。
 2. 独立核验者按匿名 code 逐项列出关键结论，从 1 连续编号，核对 claim_count。无引用也要留行。cited、exists、locatable、entails 依次记录有无引用、来源是否存在、是否可定位、是否蕴含该结论。前项为 0 时后项填 0。没有引用则来源与时间留空。按原片秒数核验，不要求模型给事件 ID。每行选择一段足以支持该结论的连续区间，多段共同支持时人工拆成可独立核验的事实并在 reason 说明，不能确认时不判通过。
