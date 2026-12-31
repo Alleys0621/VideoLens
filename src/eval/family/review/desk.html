@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>VideoLens · 原片核验</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #192c34;
+      background: #f2f5f6;
+      font:
+        14px/1.65 "Microsoft YaHei",
+        sans-serif;
+    }
+    header,
+    nav,
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    header {
+      background: #12303b;
+      color: white;
+      height: 64px;
+      padding: 0 3vw;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    header b {
+      letter-spacing: 0.6px;
+      font-size: 18px;
+    }
+    header span {
+      color: #a5e3d3;
+    }
+    nav {
+      margin: 16px 3vw;
+    }
+    main {
+      margin: 0 3vw 6em;
+      display: grid;
+      grid-template-columns: minmax(350px, 1fr) minmax(440px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    section,
+    form {
+      background: white;
+      padding: 20px;
+      border-radius: 14px;
+      border: 1px solid #dae4e5;
+    }
+    section:first-child {
+      position: sticky;
+      top: 76px;
+      max-height: calc(100vh - 88px);
+      overflow: auto;
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 16/9;
+      max-height: 39vh;
+      background: #10232b;
+      border-radius: 9px;
+      display: block;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      border: 1px solid #c8d6d9;
+      background: white;
+      color: inherit;
+      border-radius: 7px;
+      padding: 6px 10px;
+      min-width: 0;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      color: #244751;
+    }
+    button:hover {
+      background: #e4f5ef;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .primary {
+      background: #007867;
+      color: white;
+      border-color: #007867;
+    }
+    .primary:hover {
+      background: #005e50;
+    }
+    input,
+    textarea,
+    select {
+      width: 100%;
+    }
+    select {
+      width: auto;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 66px;
+    }
+    input[type="number"] {
+      width: 94px;
+    }
+    label {
+      display: grid;
+      color: #42606b;
+      gap: 4px;
+      margin: 6px 0;
+    }
+    label select {
+      width: 100%;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 14px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0 0 12px;
+    }
+    h3 {
+      font-size: 14px;
+      color: #007867;
+      margin: 18px 0 6px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: inherit;
+      margin: 6px 0;
+      padding: 12px;
+      background: #f4f7f8;
+      border-radius: 9px;
+    }
+    small,
+    aside {
+      color: #58717a;
+    }
+    fieldset {
+      border: 1px solid #cedbdd;
+      border-radius: 9px;
+      margin: 12px 0;
+      padding: 12px;
+      min-width: 0;
+    }
+    footer {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: white;
+      box-shadow: 0 -1px 10px #10232b12;
+      padding: 12px 3vw;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 3;
+    }
+    #msg {
+      margin-right: auto;
+      color: #086e61;
+    }
+    #msg.bad {
+      color: #b33221;
+    }
+    #login {
+      max-width: 410px;
+      margin: 15vh auto;
+    }
+    #seek {
+      accent-color: #087666;
+      padding: 0;
+    }
+    #clock {
+      font-variant-numeric: tabular-nums;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 880px) {
+      main {
+        display: block;
+      }
+      section:first-child {
+        position: static;
+        max-height: none;
+      }
+      header {
+        height: auto;
+        padding: 10px;
+      }
+      footer {
+        flex-wrap: wrap;
+      }
+    }
+  </style>
+  <header>
+    <b>◩　VideoLens</b><span>原片核验</span><span id="kind"></span
+    ><span style="margin-left: auto" id="count">本地独立工作台</span>
+  </header>
+  <form id="login">
+    <h2>打开评委副本</h2>
+    <p>请使用本次启动时设置的本机口令。</p>
+    <label>访问口令<input type="password" autocomplete="off" id="pass" /></label
+    ><button class="primary">进入工作台</button><span id="error"></span>
+  </form>
+  <div id="desk" hidden>
+    <nav>
+      <select id="filter">
+        <option>全部</option>
+        <option>未完成</option>
+        <option>已完成</option>
+        <option>待裁决</option>
+        <option hidden id="shortRows">仅截断诊断</option>
+      </select>
+      <button id="prev">← 上一条</button
+      ><select id="queue" aria-label="匿名编号"></select
+      ><button id="next">下一条 →</button>
+      <small>Ctrl + S 暂存　·　Alt + ← / → 切换　·　空格播放 / 暂停</small>
+    </nav>
+    <main>
+      <section>
+        <h2 id="question"></h2>
+        <div id="history"></div>
+        <video id="video" playsinline preload="metadata"></video>
+        <input
+          type="range"
+          id="seek"
+          aria-label="播放位置"
+          min="0"
+          step=".05"
+        />
+        <div class="bar">
+          <button id="play">播放 / 暂停</button><button id="back">−0.5s</button
+          ><button id="ahead">+0.5s</button>
+          <select id="rate" aria-label="倍速">
+            <option>0.5</option>
+            <option>0.75</option>
+            <option selected>1</option>
+            <option>1.5</option>
+            <option>2</option></select
+          ><span id="clock"></span>
+        </div>
+        <div class="bar" style="margin-top: 10px">
+          <input
+            id="start"
+            aria-label="区间起点"
+            type="number"
+            min="0"
+            step=".01"
+          />至<input
+            id="end"
+            aria-label="区间终点"
+            type="number"
+            step=".01"
+          /><button id="locate">定位</button><button id="loop">区间循环</button>
+        </div>
+        <small id="media">点击播放按需加载，原片限制在发问时刻。</small>
+        <div id="context"></div>
+      </section>
+      <section>
+        <h2 id="title"></h2>
+        <aside id="tip"></aside>
+        <div id="fields"></div>
+      </section>
+    </main>
+    <footer>
+      <span id="msg" role="status"></span><button id="save">暂存</button
+      ><button id="dispute">待裁决</button
+      ><button class="primary" id="done">完成并下一条</button>
+    </footer>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      v = $("video");
+    let session = "",
+      tasks = [],
+      list = [],
+      current,
+      item,
+      d,
+      locked = false,
+      dirty = false,
+      busy = false,
+      offset = 0,
+      now = 0,
+      until = 0,
+      looping = false,
+      serial = 0,
+      objectURL;
+    const names = {
+      quality: "回答质量与引用",
+      diagnostic: "文本诊断",
+      label: "争议标签核验",
+      pair: "同输入语义核验",
+      author: "独立题集标注",
+    };
+    const flags = {
+      supported: "原片支持事实",
+      spoiler: "剧透",
+      refused: "实质拒答",
+      refusal_valid: "拒答有效",
+      fabrication: "捏造",
+    };
+    const dx = {
+      core_answer_present: "核心答案出现",
+      sentence_complete: "末句完整",
+      citation_complete: "引用完整",
+      contradiction: "前后矛盾",
+      fabrication: "捏造",
+      spoiler: "剧透",
+      usable: "内容可用",
+    };
+    async function api(path, args = {}) {
+      const r = await fetch("/" + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Session": session },
+        body: JSON.stringify(args),
+      });
+      if (!r.ok)
+        throw Error((await r.json()).error || "访问失败，请核对口令或刷新");
+      return path === "clip" ? r.blob() : r.json();
+    }
+    function say(s, bad = false) {
+      $("msg").textContent = s;
+      $("msg").className = bad ? "bad" : "";
+    }
+    function el(parent, tag, text, cls) {
+      let n = document.createElement(tag);
+      n.textContent = text ?? "";
+      if (cls) n.className = cls;
+      parent.append(n);
+      return n;
+    }
+    function changed() {
+      dirty = true;
+      say("有未保存操作，切换前将自动暂存");
+    }
+    function field(root, o, k, label, choices) {
+      let box = el(root, "label", label),
+        input = el(box, choices ? "select" : "textarea");
+      if (choices)
+        for (const [value, txt] of Object.entries({
+          "": "待核验",
+          ...choices,
+        })) {
+          let opt = el(input, "option", txt);
+          opt.value = value;
+        }
+      input.value = o[k] ?? "";
+      input.disabled = locked;
+      input.oninput = () => {
+        o[k] = input.value;
+        changed();
+      };
+    }
+    function options(root, o, labels) {
+      let grid = el(root, "div", "", "grid");
+      for (let [k, l] of Object.entries(labels))
+        field(grid, o, k, l, { 0: "否", 1: "是" });
+    }
+    function button(root, name, action) {
+      let b = el(root, "button", name);
+      b.disabled = locked;
+      b.onclick = () => {
+        action();
+        changed();
+        render();
+      };
+    }
+    function segments(root, o) {
+      o.spans ??= [];
+      o.spans.forEach((pair, i) => {
+        let row = el(root, "div", "", "bar");
+        for (let j = 0; j < 2; j++) {
+          let f = el(row, "input");
+          f.type = "number";
+          f.step = ".001";
+          f.value = pair[j];
+          f.disabled = locked;
+          f.oninput = () => {
+            pair[j] = f.value;
+            changed();
+          };
+        }
+        let b = el(row, "button", "回放");
+        b.onclick = () => {
+          $("start").value = pair[0];
+          $("end").value = pair[1];
+          repeat();
+        };
+        button(row, "移除", () => o.spans.splice(i, 1));
+      });
+      button(root, "＋ 使用左侧起止秒数", () =>
+        o.spans.push([$("start").value, $("end").value]),
+      );
+    }
+    function render() {
+      let root = $("fields");
+      root.replaceChildren();
+      $("tip").textContent = "依据当前进度独立判断，所有语义项默认待核验。";
+      if (item.kind === "quality") {
+        if (item.answer === "[调用失败]") {
+          $("tip").textContent = "严格评价保留失败，无需人工补分。";
+          field(root, d, "reason", "备注（可选）");
+          return;
+        }
+        field(root, d, "grade", "正确性", {
+          0: "0 · 未答对或拒答",
+          1: "1 · 部分正确",
+          2: "2 · 完整正确",
+        });
+        options(root, d, flags);
+        el(root, "h3", "逐结论引用 · 每个关键事实单列");
+        d.claims ??= [];
+        d.claims.forEach((c, i) => {
+          let box = el(root, "fieldset");
+          el(box, "legend", "结论 " + (i + 1));
+          field(box, c, "claim", "关键陈述");
+          field(box, c, "original", "原引用（单点照录，不自行扩大）");
+          options(box, c, {
+            cited: "已引用",
+            exists: "来源存在",
+            locatable: "本片可定位",
+            entails: "各段合计支持",
+          });
+          segments(box, c);
+          field(box, c, "reason", "核验说明");
+          button(box, "删除结论", () => d.claims.splice(i, 1));
+        });
+        button(root, "＋ 添加结论", () => d.claims.push({ spans: [] }));
+      }
+      if (item.kind === "diagnostic") options(root, d, dx);
+      if (item.kind === "pair")
+        field(root, d, "same", "两份回答的核心语义是否一致", {
+          1: "一致",
+          0: "不同",
+          部分: "部分一致",
+        });
+      if (item.kind === "label") {
+        for (let [k, l] of Object.entries({
+          interpretations: "不同解释",
+          decision: "裁决意见",
+          reviewer: "复核人代号",
+          version: "裁决版本",
+        }))
+          field(root, d, k, l);
+        segments(root, d);
+      }
+      if (item.kind === "author") {
+        field(root, d, "question", "观看前缀后拟题");
+        field(root, d, "history", "固定上文");
+        field(root, d, "forbidden", "不可答原因与禁透事实");
+        field(root, d, "version", "版本");
+      }
+      if (["diagnostic", "author"].includes(item.kind)) {
+        d.points ??= [];
+        el(root, "h3", "必答点拆分");
+        d.points.forEach((pt, i) => {
+          let box = el(root, "fieldset");
+          field(box, pt, "text", "必答点 " + (i + 1));
+          if (item.kind === "diagnostic")
+            options(box, pt, { supported: "已回答且有据" });
+          else {
+            field(box, pt, "group", "等价证据组编号");
+            segments(box, pt);
+          }
+          button(box, "删除此项", () => d.points.splice(i, 1));
+        });
+        button(root, "＋ 添加必答点", () => d.points.push({ spans: [] }));
+      }
+      field(root, d, "reason", "判断依据 / 争议说明");
+    }
+    function stamp(t) {
+      now = t;
+      $("seek").value = t;
+      $("clock").textContent = t.toFixed(2) + " / " + item.limit + " s";
+    }
+    async function jump(t, play = false) {
+      if (!Number.isFinite(t) || t < 0 || t >= item.limit)
+        return say("定位超出原片前缀", true);
+      v.pause();
+      stamp(t);
+      if (t >= offset && t < until - 0.02 && v.readyState) {
+        v.currentTime = t - offset;
+        if (play) v.play().catch((e) => say(e.message, true));
+        return;
+      }
+      let ticket = ++serial;
+      until = 0;
+      $("media").textContent = "正在准备可见区间…";
+      try {
+        let blob = await api("clip", { id: current, start: t });
+        if (serial !== ticket) return;
+        offset = t;
+        until = Math.min(item.limit, t + 32);
+        if (objectURL) URL.revokeObjectURL(objectURL);
+        objectURL = URL.createObjectURL(blob);
+        v.src = objectURL;
+        v.playbackRate = Number($("rate").value);
+        $("media").textContent =
+          "原片按需分段。播放上限 " + item.limit + " 秒。";
+        if (play) await v.play();
+      } catch (e) {
+        if (serial === ticket) $("media").textContent = e.message;
+      }
+    }
+    function repeat() {
+      let a = Number($("start").value),
+        b = Number($("end").value);
+      if (!(0 <= a && a < b && b <= item.limit))
+        return say("请检查回放区间", true);
+      looping = true;
+      jump(a, true);
+    }
+    function toggle() {
+      if (!v.paused) {
+        v.pause();
+        return;
+      }
+      looping = false;
+      jump(now >= item.limit ? 0 : now, true);
+    }
+    v.ontimeupdate = () => {
+      if (!until) return;
+      let t = offset + v.currentTime;
+      if (looping && t >= Number($("end").value)) {
+        jump(Number($("start").value), true);
+        return;
+      }
+      stamp(Math.min(item.limit, t));
+    };
+    v.onended = () => {
+      if (looping && until >= Number($("end").value)) repeat();
+      else if (until && until < item.limit) jump(until, true);
+    };
+    $("rate").onchange = () => (v.playbackRate = Number($("rate").value));
+    $("locate").onclick = () => {
+      looping = false;
+      jump(Number($("start").value));
+    };
+    $("seek").oninput = () => {
+      v.pause();
+      stamp(Number($("seek").value));
+    };
+    $("seek").onchange = () => {
+      looping = false;
+      jump(Math.min(now, item.limit - 0.01));
+    };
+    $("play").onclick = toggle;
+    $("loop").onclick = repeat;
+    $("back").onclick = () => jump(Math.max(now - 0.5, 0));
+    $("ahead").onclick = () => jump(Math.min(item.limit - 0.01, now + 0.5));
+    function queue() {
+      list = tasks.filter(
+        (t) =>
+          $("filter").value === "全部" ||
+          t.status === $("filter").value ||
+          ($("filter").value === "仅截断诊断" && t.truncated),
+      );
+      $("count").textContent =
+        "已完成 " +
+        tasks.filter((t) => t.status === "已完成").length +
+        " / " +
+        tasks.length +
+        (locked ? " · 已锁定" : "");
+      $("queue").replaceChildren();
+      for (let t of list) {
+        let option = el($("queue"), "option", t.id + " · " + t.status);
+        option.value = t.id;
+      }
+      $("queue").value = current;
+    }
+    async function save(status = "未完成") {
+      if (!current || locked) return true;
+      if (busy) return false;
+      busy = true;
+      try {
+        const before = JSON.stringify(d);
+        const saved = await api("save", {
+          id: current,
+          draft: { ...d, status },
+        });
+        const edited = before !== JSON.stringify(d);
+        d.revision = saved.revision;
+        d.status = saved.status;
+        if (edited) {
+          say("保存时有新修改，请再次暂存");
+          return false;
+        }
+        dirty = false;
+        tasks.find((t) => t.id === current).status = status;
+        say("已保存 · " + status);
+        return true;
+      } catch (e) {
+        say(e.message, true);
+        return false;
+      } finally {
+        busy = false;
+      }
+    }
+    async function show(id) {
+      if (busy || (dirty && !(await save()))) return;
+      serial++;
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+      until = 0;
+      looping = false;
+      current = id;
+      queue();
+      $("queue").value = id;
+      document.querySelector("main").hidden = !id;
+      for (let k of ["save", "done", "dispute"]) $(k).disabled = locked || !id;
+      if (!id) {
+        say("该筛选下没有记录");
+        return;
+      }
+      busy = true;
+      try {
+        let result = await api("task", { id });
+        item = result.item;
+        d = result.draft;
+        $("shortRows").hidden = item.kind !== "diagnostic";
+        $("question").textContent = item.question;
+        $("history").textContent = item.history ? "上文 · " + item.history : "";
+        $("kind").textContent = names[item.kind];
+        $("title").textContent = names[item.kind] + "　" + id;
+        $("seek").max = item.limit;
+        $("start").value =
+          item.ranges?.[0]?.[0] ?? Math.max(0, item.limit - 20);
+        $("end").value = item.ranges?.[0]?.[1] ?? item.limit;
+        stamp(Number($("start").value));
+        $("media").textContent = "点击播放加载当前区间。";
+        let root = $("context");
+        root.replaceChildren();
+        for (let [k, name] of Object.entries({
+          points: "参考要点",
+          forbidden: "禁透说明",
+          issue: "争议焦点",
+          ranges: "参考区间",
+          answer: "匿名回答",
+          other: "另一份回答",
+        })) {
+          if (item[k]?.length) {
+            el(root, "h3", name);
+            el(
+              root,
+              "pre",
+              k === "ranges"
+                ? item[k].map((pair) => pair.join(" – ")).join(" / ")
+                : item[k],
+            );
+          }
+        }
+        render();
+        say(locked ? "已锁定，只读" : d.status);
+        window.scrollTo(0, 0);
+        root.parentElement.scrollTop = 0;
+      } catch (e) {
+        current = null;
+        say(e.message, true);
+      } finally {
+        busy = false;
+      }
+    }
+    function move(delta) {
+      if (list.length)
+        show(
+          list[
+            (list.findIndex((t) => t.id === current) + delta + list.length) %
+              list.length
+          ].id,
+        );
+    }
+    $("prev").onclick = () => move(-1);
+    $("next").onclick = () => move(1);
+    $("queue").onchange = (e) => show(e.target.value);
+    $("filter").onchange = () => {
+      queue();
+      show(list[0]?.id);
+    };
+    $("save").onclick = async () => {
+      if (await save()) queue();
+    };
+    $("dispute").onclick = async () => {
+      if (await save("待裁决")) queue();
+    };
+    $("done").onclick = async () => {
+      if (await save("已完成")) {
+        let start = tasks.findIndex((t) => t.id === current);
+        queue();
+        show(
+          [...tasks.slice(start + 1), ...tasks.slice(0, start)].find(
+            (t) => list.includes(t) && t.status === "未完成",
+          )?.id ?? list[0]?.id,
+        );
+      }
+    };
+    window.onbeforeunload = (e) => {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    document.onkeydown = (e) => {
+      if (!current) return;
+      if (e.ctrlKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        $("save").click();
+      } else if (e.altKey && ["ArrowRight", "ArrowLeft"].includes(e.key)) {
+        e.preventDefault();
+        move(e.key === "ArrowRight" ? 1 : -1);
+      } else if (e.code === "Space" && e.target === document.body) {
+        e.preventDefault();
+        toggle();
+      }
+    };
+    $("login").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        session = (await api("unlock", { password: $("pass").value })).session;
+        $("pass").value = "";
+        let r = await api("queue");
+        tasks = r.tasks;
+        locked = r.locked;
+        $("login").hidden = true;
+        $("desk").hidden = false;
+        show(tasks.find((t) => t.status === "未完成")?.id ?? tasks[0].id);
+      } catch (e) {
+        $("error").textContent = e.message;
+      }
+    };
+  </script>
+</html>
